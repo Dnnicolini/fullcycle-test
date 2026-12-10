@@ -20,6 +20,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dashboard/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["checkDashboardSession"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/dashboard/login": {
         parameters: {
             query?: never;
@@ -174,7 +190,7 @@ export interface components {
         };
         PurchaseFilters: {
             reference?: string;
-            /** @description Trecho do nome */
+            /** @description Trecho do nome, sem distinção de caixa */
             customerName?: string;
             /** Format: email */
             customerEmail?: string;
@@ -293,6 +309,26 @@ export interface operations {
                 };
                 content?: never;
             };
+        };
+    };
+    checkDashboardSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Sessão de leitura ativa */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
         };
     };
     login: {
@@ -470,7 +506,7 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Evento processado */
+            /** @description Evento processado, já registrado ou ignorado pelo status do pedido */
             204: {
                 headers: {
                     [name: string]: unknown;

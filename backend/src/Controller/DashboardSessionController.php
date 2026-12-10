@@ -11,6 +11,12 @@ use Symfony\Component\Security\Core\Authentication\Token\Storage\TokenStorageInt
 
 final class DashboardSessionController
 {
+    #[Route('/api/dashboard/session', name: 'dashboard_session', methods: ['GET'])]
+    public function session(): Response
+    {
+        return new Response(status: 204);
+    }
+
     #[Route('/api/dashboard/login', name: 'dashboard_login', methods: ['POST'])]
     public function login(): Response
     {

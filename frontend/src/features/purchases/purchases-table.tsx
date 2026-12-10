@@ -38,7 +38,7 @@ export function PurchasesTable({
                   <tbody>
                     {data.data.items.map((item) => (
                       <tr key={item.id}>
-                        <th scope="row">{item.reference}</th>
+                        <th scope="row"><span className="reference-label">{item.reference}</span></th>
                         <td>{item.customerName}</td>
                         <td><time dateTime={item.purchasedAt}>{formatDate(item.purchasedAt)}</time></td>
                         <td className="numeric">{formatCount(item.itemCount)}</td>

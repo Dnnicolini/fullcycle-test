@@ -18,6 +18,14 @@ paths:
                 properties:
                   status: {type: string, const: ok}
         '503': {description: Banco indisponível}
+  /api/dashboard/session:
+    get:
+      operationId: checkDashboardSession
+      security: [{DashboardSession: []}]
+      responses:
+        '204': {description: Sessão de leitura ativa}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
   /api/dashboard/login:
     post:
       operationId: login
@@ -134,7 +142,7 @@ paths:
               required: [id, status]
               additionalProperties: true
       responses:
-        '204': {description: Evento processado, já registrado ou ignorado pelo status do pedido}
+        '204': {description: 'Evento processado, já registrado ou ignorado pelo status do pedido'}
         '400': {$ref: '#/components/responses/Error'}
         '401': {$ref: '#/components/responses/Error'}
         '422': {$ref: '#/components/responses/Error'}
@@ -221,7 +229,7 @@ components:
       type: object
       properties:
         reference: {type: string}
-        customerName: {type: string, description: Trecho do nome, sem distinção de caixa}
+        customerName: {type: string, description: 'Trecho do nome, sem distinção de caixa'}
         customerEmail: {type: string, format: email}
         customerCpf: {type: string}
         dateFrom: {type: string, format: date, description: Dia inicial inclusivo em America/Porto_Velho}

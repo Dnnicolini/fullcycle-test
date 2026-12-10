@@ -26,6 +26,8 @@ final class PurchaseApiTest extends WebTestCase
 
     public function testSessionCredentialsAndOriginBoundaries(): void
     {
+        $this->browser->request('GET', '/api/dashboard/session');
+        self::assertResponseStatusCodeSame(401);
         self::assertSame(401, $this->post('/api/purchases/search'));
         self::assertSame(401, $this->post('/api/purchases/summary', server: $this->authorization()));
         self::assertSame(403, $this->post('/api/dashboard/login', $this->credentials(), ['HTTP_ORIGIN' => 'https://example.test']));
@@ -41,6 +43,8 @@ final class PurchaseApiTest extends WebTestCase
         self::assertSame('lax', $cookies[0]->getSameSite());
         self::assertStringNotContainsString('domain=', strtolower((string) $cookies[0]));
 
+        $this->browser->request('GET', '/api/dashboard/session');
+        self::assertResponseStatusCodeSame(204);
         self::assertSame(401, $this->post('/api/purchases', $this->payload('REST-001')));
         self::assertSame(200, $this->post('/api/purchases/search'));
         self::assertTrue($this->browser->getResponse()->headers->hasCacheControlDirective('no-store'));

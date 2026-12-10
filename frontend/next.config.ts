@@ -4,12 +4,14 @@ const backend = process.env.API_INTERNAL_URL || "http://127.0.0.1:8180";
 const proxiedRoutes = [
   "/api/dashboard/login",
   "/api/dashboard/logout",
+  "/api/dashboard/session",
   "/api/purchases/search",
   "/api/purchases/summary",
   "/api/purchases/breakdown",
 ];
 
 const config: NextConfig = {
+  devIndicators: false,
   poweredByHeader: false,
   async rewrites() {
     return proxiedRoutes.map((source) => ({

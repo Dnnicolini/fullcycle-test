@@ -49,6 +49,7 @@ O [contrato OpenAPI](backend/openapi.yaml) descreve os corpos, as respostas e as
 | --- | --- | --- |
 | `GET /api/health` | Local e público | Conexão com o PostgreSQL |
 | `POST /api/dashboard/login` | Origem do dashboard | Inicia a sessão do operador |
+| `GET /api/dashboard/session` | Sessão de leitura | Confirma a sessão do operador |
 | `POST /api/dashboard/logout` | Sessão e origem do dashboard | Encerra a sessão |
 | `POST /api/purchases` | Bearer de escrita | Registra uma compra e devolve seu ID |
 | `POST /api/purchases/search` | Sessão de leitura | Listagem paginada com filtros combináveis |

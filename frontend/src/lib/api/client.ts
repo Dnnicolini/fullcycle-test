@@ -91,6 +91,21 @@ export async function login(input: LoginInput) {
   await post("/api/dashboard/login", input);
 }
 
+async function get(route: "/api/dashboard/session", signal: AbortSignal) {
+  const response = await fetch(route, {
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: { Accept: "application/json" },
+    signal,
+  });
+  if (!response.ok) throw new ApiError(response.status, await readError(response));
+  return response;
+}
+
+export async function checkDashboardSession(_input: null, signal: AbortSignal) {
+  await get("/api/dashboard/session", signal);
+}
+
 export async function logout() {
   await post("/api/dashboard/logout", {});
 }

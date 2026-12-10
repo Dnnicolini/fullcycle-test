@@ -45,8 +45,24 @@ function centsFromInput(input: string) {
   return Number.isSafeInteger(cents) ? cents : Number.NaN;
 }
 
-export function PurchaseFilters({ onApply }: { onApply: (filters: PurchaseFiltersInput) => void }) {
-  const [draft, setDraft] = useState(emptyDraft);
+function amountInReais(cents?: number) {
+  return cents === undefined ? "" : (cents / 100).toFixed(2).replace(".", ",");
+}
+
+export function PurchaseFilters({ initialFilters, onApply }: {
+  initialFilters: PurchaseFiltersInput;
+  onApply: (filters: PurchaseFiltersInput) => void;
+}) {
+  const [draft, setDraft] = useState(() => ({
+    reference: initialFilters.reference ?? "",
+    customerName: initialFilters.customerName ?? "",
+    customerEmail: initialFilters.customerEmail ?? "",
+    customerCpf: initialFilters.customerCpf ?? "",
+    dateFrom: initialFilters.dateFrom ?? "",
+    dateTo: initialFilters.dateTo ?? "",
+    minimum: amountInReais(initialFilters.minTotalCents),
+    maximum: amountInReais(initialFilters.maxTotalCents),
+  }));
   const [error, setError] = useState<string | null>(null);
 
   function apply(event: FormEvent<HTMLFormElement>) {

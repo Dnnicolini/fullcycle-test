@@ -36,21 +36,30 @@ function results(items: SearchResult["items"], page = 1, totalPages = 1): Search
 }
 
 async function mockDashboard(page: Page, authenticated = () => true) {
-  async function respond(route: Route, json: PurchaseSummary | BreakdownResult | SearchResult) {
+  async function respond(
+    route: Route,
+    json: PurchaseSummary | BreakdownResult | SearchResult,
+  ) {
     await (authenticated()
       ? route.fulfill({ json })
       : route.fulfill({ status: 401, json: { message: "Sessão inválida." } }));
   }
 
+  await page.route("**/api/dashboard/session", (route) => {
+    expect(route.request().method()).toBe("GET");
+    return authenticated()
+      ? route.fulfill({ status: 204 })
+      : route.fulfill({ status: 401, json: { message: "Sessão inválida." } });
+  });
   await page.route("**/api/purchases/search", (route) => respond(route, results([purchase])));
   await page.route("**/api/purchases/summary", (route) => respond(route, summary));
   await page.route("**/api/purchases/breakdown", (route) => {
-    const { groupBy }: BreakdownRequest = route.request().postDataJSON();
+    const { groupBy, page = 1, pageSize = 4 }: BreakdownRequest = route.request().postDataJSON();
     const name = groupBy === "customer" ? purchase.customerName : "Produto de teste";
 
     return respond(route, {
       items: [{ id: 1, name, purchaseCount: 2, totalCents: 4200, averageCents: 2100 }],
-      pagination: { page: 1, pageSize: 4, totalItems: 1, totalPages: 1 },
+      pagination: { page, pageSize, totalItems: 1, totalPages: 1 },
     });
   });
 }
@@ -69,12 +78,12 @@ test("pede login quando a sessão expira e permite sair do painel", async ({ pag
     return route.fulfill({ status: 204 });
   });
 
-  await page.goto("/");
+  await page.goto("/transacoes");
   await expect(page.getByRole("heading", { name: "Entrar no painel" })).toBeVisible();
   await page.getByLabel("Usuário").fill("operador");
   await page.getByLabel("Senha").fill("senha-ficticia");
   await page.getByRole("button", { name: "Entrar" }).click();
-  await expect(page.getByRole("rowheader", { name: reference })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Navegação principal" })).toBeVisible();
   await page.getByRole("button", { name: "Sair" }).click();
   await expect(page.getByRole("heading", { name: "Entrar no painel" })).toBeVisible();
 });
@@ -84,12 +93,13 @@ test("aplica CPF e valor no corpo e mantém os filtros ao paginar", async ({ pag
   await mockDashboard(page);
   await page.route("**/api/purchases/search", (route) => {
     const request: SearchRequest = route.request().postDataJSON();
+    if (request.pageSize !== 10) return route.fallback();
     return route.fulfill({
       json: request.page === 2 ? results([secondPurchase], 2, 2) : results([purchase], 1, 2),
     });
   });
 
-  await page.goto("/");
+  await page.goto("/transacoes");
   await expect(page.getByRole("rowheader", { name: reference })).toBeVisible();
 
   await page.getByRole("button", { name: "Próxima página" }).click();
@@ -99,6 +109,7 @@ test("aplica CPF e valor no corpo e mantém os filtros ao paginar", async ({ pag
   await page.getByLabel("Valor mínimo").fill("1.234,56");
   const firstPage = page.waitForRequest(
     (request) => request.url().endsWith("/api/purchases/search")
+      && request.postDataJSON().pageSize === 10
       && request.postDataJSON().customerCpf === cpf,
   );
   await page.getByRole("button", { name: "Aplicar filtros" }).click();
@@ -122,6 +133,7 @@ test("exibe carregamento, permite tentar novamente e representa resultado vazio"
   const firstRequest = new Promise<void>((resolve) => { releaseFirstRequest = resolve; });
   let recovered = false;
   await page.route("**/api/purchases/search", async (route) => {
+    if (route.request().postDataJSON().pageSize !== 10) return route.fallback();
     if (!recovered) {
       await firstRequest;
       await route.fulfill({ status: 503, json: { message: "Consulta indisponível." } });
@@ -130,7 +142,7 @@ test("exibe carregamento, permite tentar novamente e representa resultado vazio"
     await route.fulfill({ json: results([]) });
   });
 
-  await page.goto("/");
+  await page.goto("/transacoes");
   await expect(page.getByText("Carregando transações…")).toBeVisible();
   releaseFirstRequest();
   await expect(page.getByRole("alert").filter({ hasText: "Consulta indisponível." })).toBeVisible();
@@ -145,6 +157,7 @@ test("cancela uma consulta anterior quando novos filtros são aplicados", async 
   const slowRequest = new Promise<void>((resolve) => { releaseSlowRequest = resolve; });
   await page.route("**/api/purchases/search", async (route) => {
     const input: SearchRequest = route.request().postDataJSON();
+    if (input.pageSize !== 10) return route.fallback();
     if (input.reference === "demorada") {
       await slowRequest;
       await route.fulfill({ json: results([purchase]) });
@@ -154,17 +167,18 @@ test("cancela uma consulta anterior quando novos filtros são aplicados", async 
     await route.fulfill({ json: results([secondPurchase]) });
   });
 
-  await page.goto("/");
+  await page.goto("/transacoes");
   await expect(page.getByRole("rowheader", { name: "woo:11" })).toBeVisible();
   const slowStarted = page.waitForRequest(
     (request) => request.url().endsWith("/api/purchases/search")
+      && request.postDataJSON().pageSize === 10
       && request.postDataJSON().reference === "demorada",
   );
-  await page.getByLabel("Referência").fill("demorada");
+  await page.getByLabel("Referência", { exact: true }).fill("demorada");
   await page.getByRole("button", { name: "Aplicar filtros" }).click();
   const request = await slowStarted;
   const slowCancelled = page.waitForEvent("requestfailed", { predicate: (failed) => failed === request });
-  await page.getByLabel("Referência").fill("nova");
+  await page.getByLabel("Referência", { exact: true }).fill("nova");
   await page.getByRole("button", { name: "Aplicar filtros" }).click();
   try {
     expect((await slowCancelled).failure()?.errorText).toContain("ERR_ABORTED");
@@ -174,18 +188,94 @@ test("cancela uma consulta anterior quando novos filtros são aplicados", async 
   }
 });
 
-test("mantém os controles acessíveis no mobile e mostra o relatório por produto", async ({ page }) => {
+test("mostra valores por intervalo e aplica os períodos ao resumo", async ({ page }) => {
+  const emptySummary: PurchaseSummary = {
+    purchaseCount: 0,
+    totalCents: 0,
+    averageCents: null,
+    discountTotalCents: 0,
+    discountAverageCents: null,
+    productTotalCents: 0,
+    productAverageCents: null,
+  };
+  await page.clock.setFixedTime(new Date("2026-12-10T16:00:00Z"));
+  await mockDashboard(page);
+  await page.route("**/api/purchases/summary", (route) => {
+    const request: SearchRequest = route.request().postDataJSON();
+    const includesLatest = request.dateFrom && request.dateTo
+      && request.dateFrom <= "2026-12-10" && request.dateTo >= "2026-12-10";
+    return route.fulfill({ json: includesLatest ? summary : emptySummary });
+  });
+
+  await page.goto("/");
+  const chart = page.getByRole("region", { name: "Evolução das compras" });
+  const totals = chart.getByRole("table");
+  await expect(totals.getByRole("row")).toHaveCount(7);
+  await expect(totals.getByRole("row").last()).toContainText("R$ 45,00");
+  await expect(totals.getByRole("row").last()).toContainText("R$ 3,00");
+  await expect(chart.locator(".trend-bar-gross").last()).toHaveCSS("height", /^[1-9]/);
+  await expect(chart.locator(".trend-bar-gross").first()).toHaveCSS("height", "0px");
+  const firstInterval = chart.getByRole("button", { name: "11/11/2026 a 15/11/2026" });
+  await firstInterval.press("Enter");
+  await expect(firstInterval).toHaveAttribute("aria-pressed", "true");
+  await expect(chart.getByRole("definition").filter({ hasText: "R$ 0,00" })).toHaveCount(2);
+
+  const changePeriod = page.waitForRequest((request) => request.url().endsWith("/api/purchases/summary")
+    && request.postDataJSON().dateFrom === "2026-09-12"
+    && request.postDataJSON().dateTo === "2026-12-10");
+  await page.getByRole("button", { name: "90 dias" }).click();
+  expect((await changePeriod).postDataJSON()).toMatchObject({ dateTo: "2026-12-10" });
+  await expect(page.getByRole("button", { name: "90 dias" })).toHaveAttribute("aria-pressed", "true");
+
+  await expect(page).toHaveURL(/\/$/);
+});
+
+test("busca referência pelo atalho e abre a página de transações filtrada", async ({ page }) => {
+  await mockDashboard(page);
+  await page.goto("/");
+  await expect(page.getByRole("heading", { name: "Visão geral", exact: true })).toBeVisible();
+  await page.keyboard.press("Control+k");
+  const search = page.getByRole("textbox", { name: "Buscar transação por referência" });
+  await expect(search).toBeFocused();
+  await search.fill(reference);
+  const filteredSearch = page.waitForRequest((request) => request.url().endsWith("/api/purchases/search")
+    && request.postDataJSON().reference === reference && request.postDataJSON().pageSize === 10);
+  await search.press("Enter");
+  expect((await filteredSearch).postDataJSON()).toMatchObject({ reference, page: 1 });
+  await expect(page).toHaveURL(/\/transacoes$/);
+  await expect(page.getByLabel("Referência", { exact: true })).toHaveValue(reference);
+});
+
+test("separa as páginas e mantém a navegação acessível no mobile", async ({ page }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await mockDashboard(page);
   await page.goto("/");
-  await expect(page.getByRole("rowheader", { name: reference })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Visão geral", exact: true })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Evolução das compras" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Transações recentes" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Transações de compra" })).toHaveCount(0);
+  await expect(page.getByRole("table", { name: "Totais por cliente" })).toHaveCount(0);
+  await expect(page.getByRole("table", { name: "Totais por produto" })).toHaveCount(0);
+
   await page.keyboard.press("Tab");
   await expect(page.getByRole("link", { name: "Pular para o conteúdo" })).toBeFocused();
   await page.keyboard.press("Enter");
   await expect(page.getByRole("main")).toBeFocused();
-  await page.getByRole("button", { name: "Produtos", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Produtos", exact: true })).toHaveAttribute("aria-pressed", "true");
+  await page.getByRole("link", { name: "Produtos", exact: true }).click();
+  await expect(page).toHaveURL(/\/produtos$/);
+  await expect(page.getByRole("link", { name: "Produtos", exact: true })).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("heading", { name: "Produtos", exact: true })).toBeVisible();
   await expect(page.getByRole("rowheader", { name: "Produto de teste" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Totais por cliente" })).toHaveCount(0);
+  await page.getByRole("link", { name: "Clientes", exact: true }).click();
+  await expect(page).toHaveURL(/\/clientes$/);
+  await expect(page.getByRole("heading", { name: "Clientes", exact: true })).toBeVisible();
+  await expect(page.getByRole("rowheader", { name: "Cliente de teste" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Totais por produto" })).toHaveCount(0);
+  await page.getByRole("link", { name: "Transações", exact: true }).click();
+  await expect(page).toHaveURL(/\/transacoes$/);
+  await expect(page.getByRole("heading", { name: "Transações", exact: true })).toBeInViewport();
+  await expect(page.getByRole("rowheader", { name: reference })).toBeVisible();
   const widths = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
   expect(widths[0]).toBeLessThanOrEqual(widths[1]);
 });
