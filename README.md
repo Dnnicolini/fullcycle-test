@@ -4,7 +4,7 @@ Dashboard de compras com Symfony, PostgreSQL e Next.js. O RabbitMQ recebe pedido
 
 ## Executar localmente
 
-Os requisitos de desenvolvimento são Docker Engine, Docker Compose v2, Bash e OpenSSL. O PHP, o Node e os bancos rodam nos contêineres.
+Os requisitos de desenvolvimento são Docker Engine, Docker Compose 2.24 ou posterior, Bash e OpenSSL. O PHP, o Node e os bancos rodam nos contêineres.
 
 ```bash
 ./bin/setup
@@ -20,6 +20,14 @@ O comando aguarda os healthchecks, aplica as migrations, prepara as filas, inici
 | Administração da loja | [http://127.0.0.1:8181/wp-admin/](http://127.0.0.1:8181/wp-admin/) |
 
 O setup gera as credenciais em `.local/compose.vars`. Use `DASHBOARD_USER` e `DASHBOARD_PASSWORD` no painel. O administrador da loja usa `SHOP_ADMIN_USER` e `SHOP_ADMIN_PASSWORD`. A API de escrita usa `PURCHASE_WRITE_TOKEN`. A conexão do RabbitMQ fica em `.local/rabbitmq.vars`. Ambos os arquivos são privados e ignorados pelo Git.
+
+Para adicionar um leitor de demonstração no Docker local, crie `.local/dashboard-users.vars` com permissões `0600`. Informe um hash gerado por `password_hash` do PHP e use aspas simples em volta do JSON para preservar os caracteres `$` do hash.
+
+```dotenv
+DASHBOARD_DEMO_USERS='{"leitor-demo":{"password":"<hash-bcrypt>","roles":["ROLE_DASHBOARD_READER"]}}'
+```
+
+Execute `./bin/setup` para carregar a conta adicional. O arquivo é opcional e fica fora do Git.
 
 Para ver o estado ou parar o ambiente sem remover os volumes:
 

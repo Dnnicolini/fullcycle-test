@@ -8,11 +8,16 @@ security:
                     '%env(DASHBOARD_USER)%':
                         password: '%env(DASHBOARD_PASSWORD_HASH)%'
                         roles: [ROLE_DASHBOARD_READER]
+        dashboard_demo:
+            id: arctron.dashboard_demo_user_provider
+        dashboard_users:
+            chain:
+                providers: [dashboard_operator, dashboard_demo]
     firewalls:
         dashboard:
             pattern: '^/api'
             lazy: true
-            provider: dashboard_operator
+            provider: dashboard_users
             entry_point: App\Http\ApiSecurityFailure
             access_denied_handler: App\Http\ApiSecurityFailure
             json_login:

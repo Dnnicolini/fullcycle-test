@@ -1,3 +1,6 @@
+parameters:
+    env(DASHBOARD_DEMO_USERS): '{}'
+
 services:
     _defaults:
         autowire: true
@@ -11,6 +14,11 @@ services:
             $dashboardOrigin: '%env(DASHBOARD_ORIGIN)%'
 
     App\Http\ApiSecurityFailure: ~
+
+    arctron.dashboard_demo_user_provider:
+        class: Symfony\Component\Security\Core\User\InMemoryUserProvider
+        arguments:
+            $users: '%env(json:DASHBOARD_DEMO_USERS)%'
 
     App\Purchases\Application\RegisterPurchase: ~
     App\Purchases\Application\PurchaseWriter: '@App\Purchases\Infrastructure\DbalPurchaseWriter'

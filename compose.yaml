@@ -34,7 +34,10 @@ services:
   api:
     image: arctron-api:local
     build: ./backend
-    env_file: .local/rabbitmq.vars
+    env_file:
+      - .local/rabbitmq.vars
+      - path: .local/dashboard-users.vars
+        required: false
     networks: [default, purchase-messaging]
     environment:
       <<: &purchase-environment
