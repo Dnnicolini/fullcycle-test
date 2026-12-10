@@ -9,6 +9,7 @@ import type { BreakdownResult, PurchaseSummary } from "@/lib/api/client";
 import { formatCents, formatCount } from "./format";
 import { Pagination } from "./pagination";
 import { PanelFeedback } from "./panel-feedback";
+import { ResponsivePurchaseTable } from "./responsive-purchase-table";
 import type { QueryState } from "./use-remote-query";
 
 function Metrics({ data }: { data: PurchaseSummary }) {
@@ -83,29 +84,16 @@ export function BreakdownPanel({ id, title, entity, data, onPageChange, onRetry 
       {data.status === "success" && (
         <>
           {data.data.items.length > 0 ? (
-            <div className="table-scroll" role="region" aria-label={`Tabela de totais por ${entityKey}`} tabIndex={0}>
-              <table className="report-table">
-                <caption className="sr-only">Totais por {entityKey}</caption>
-                <thead>
-                  <tr>
-                    <th scope="col">{entity}</th>
-                    <th scope="col" className="numeric">Compras</th>
-                    <th scope="col" className="numeric">Total</th>
-                    <th scope="col" className="numeric">Média</th>
-                  </tr>
-                </thead>
-                <tbody>
-                  {data.data.items.map((item) => (
-                    <tr key={item.id}>
-                      <th scope="row">{item.name}</th>
-                      <td className="numeric">{formatCount(item.purchaseCount)}</td>
-                      <td className="numeric">{formatCents(item.totalCents)}</td>
-                      <td className="numeric">{item.averageCents === null ? "Sem média" : formatCents(item.averageCents)}</td>
-                    </tr>
-                  ))}
-                </tbody>
-              </table>
-            </div>
+            <ResponsivePurchaseTable
+              caption={`Totais por ${entityKey}`}
+              header={{ label: entity, value: (item) => item.name }}
+              columns={[
+                { label: "Compras", numeric: true, value: (item) => formatCount(item.purchaseCount) },
+                { label: "Total", numeric: true, value: (item) => formatCents(item.totalCents) },
+                { label: "Média", numeric: true, value: (item) => item.averageCents === null ? "Sem média" : formatCents(item.averageCents) },
+              ]}
+              items={data.data.items}
+            />
           ) : <PanelFeedback message={entity === "Cliente" ? "Nenhum cliente encontrado." : "Nenhum produto encontrado."} />}
           <Pagination data={data.data.pagination} label={`Páginas do relatório por ${entityKey}`} onPageChange={onPageChange} />
         </>

@@ -17,7 +17,7 @@ const fields = [
   { key: "reference", label: "Referência", placeholder: "woo:12", icon: true },
   { key: "customerName", label: "Nome do cliente" },
   { key: "customerEmail", label: "E-mail do cliente", type: "email" },
-  { key: "customerCpf", label: "CPF do cliente", inputMode: "numeric", placeholder: "Somente números" },
+  { key: "customerCpf", label: "CPF do cliente", inputMode: "numeric", placeholder: "Só números" },
   { key: "dateFrom", label: "Data inicial", type: "date" },
   { key: "dateTo", label: "Data final", type: "date" },
   { key: "minimum", label: "Valor mínimo", inputMode: "decimal", placeholder: "R$ 0,00" },

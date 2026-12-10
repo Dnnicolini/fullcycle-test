@@ -381,20 +381,46 @@ test("separa as páginas e mantém a navegação acessível no mobile", async ({
   await expect(page).toHaveURL(/\/produtos$/);
   await expect(page.getByRole("link", { name: "Produtos", exact: true })).toHaveAttribute("aria-current", "page");
   await expect(page.getByRole("heading", { name: "Produtos", exact: true })).toBeVisible();
-  await expect(page.getByRole("rowheader", { name: "Produto de teste" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Totais por produto" })).toContainText("Produto de teste");
   await expect(page.getByRole("table", { name: "Totais por cliente" })).toHaveCount(0);
   await page.getByRole("link", { name: "Clientes", exact: true }).click();
   await expect(page).toHaveURL(/\/clientes$/);
   await expect(page.getByRole("heading", { name: "Clientes", exact: true })).toBeVisible();
-  await expect(page.getByRole("rowheader", { name: "Cliente de teste" })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Totais por cliente" })).toContainText("Cliente de teste");
   await expect(page.getByRole("table", { name: "Totais por produto" })).toHaveCount(0);
   await page.getByRole("link", { name: "Transações", exact: true }).click();
   await expect(page).toHaveURL(/\/transacoes$/);
   await expect(page.getByRole("heading", { name: "Transações", exact: true })).toBeInViewport();
-  await expect(page.getByRole("rowheader", { name: reference })).toBeVisible();
+  await expect(page.getByRole("list", { name: "Transações de compra" })).toContainText(reference);
   const widths = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
   expect(widths[0]).toBeLessThanOrEqual(widths[1]);
 });
+
+for (const width of [320, 768]) {
+  test(`exibe todos os campos das compras sem rolagem lateral a ${width} px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await mockDashboard(page);
+    await page.goto("/transacoes");
+
+    const transactions = page.getByRole("list", { name: "Transações de compra" });
+    const record = transactions.getByRole("listitem");
+    await expect(record).toContainText(reference);
+    await expect(record).toContainText("Cliente de teste");
+    await expect(record).toContainText("10/12/2026");
+    await expect(record).toContainText("Itens");
+    await expect(record).toContainText("R$ 22,00");
+    await expect(record).toContainText("R$ 3,00");
+    await expect(page.getByRole("table", { name: "Transações de compra" })).toHaveCount(0);
+    expect(await transactions.evaluate((list) => list.scrollWidth <= list.clientWidth)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+
+    const date = page.getByLabel("Data inicial");
+    await expect(date).toBeVisible();
+    expect((await date.boundingBox())?.width).toBeGreaterThan(180);
+    await date.fill("2026-12-10");
+    await expect(date).toHaveValue("2026-12-10");
+  });
+}
 
 test("emite em PDF o relatório de transações com todas as páginas do período", async ({ page }) => {
   await mockDashboard(page);

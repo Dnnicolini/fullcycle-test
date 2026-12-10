@@ -311,12 +311,11 @@ aside :focus-visible { outline-color: #b6beff; }
 .report-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
 .report-form [role="status"], .report-form [role="alert"] { margin-top: 12px; }
 .form-error { font-weight: 600; color: var(--error); }
-.table-scroll { overflow-x: auto; }
-.purchases-panel .table-scroll { border-radius: var(--radius); }
+.purchase-table-scroll { overflow-x: auto; }
+.purchases-panel .purchase-table-scroll { border-radius: var(--radius); }
 table { width: 100%; font-variant-numeric: tabular-nums; border-collapse: collapse; font-size: .8rem; }
-.report-table { min-width: 315px; }
-.purchases-table { min-width: 575px; }
-.mobile-scroll-note { display: none; }
+.responsive-purchase-table tbody { overflow-wrap: anywhere; }
+.purchase-records { display: none; }
 th, td { text-align: left; padding: 9px 16px; border-bottom: 1px solid var(--rule); }
 thead th { background: var(--surface-low); font-weight: 680; color: var(--muted); }
 tbody th { font-weight: 650; }
@@ -355,6 +354,17 @@ tbody tr:hover { background: var(--surface-low); }
 @media (max-width: 900px) {
   .integration-grid { grid-template-columns: minmax(0, 1fr); gap: 16px; }
   .integration-panel { min-height: auto; }
+  .filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+  .purchase-table-scroll { display: none; }
+  .purchase-records { display: grid; gap: 10px; margin: 0; padding: 10px; list-style: none; }
+  .purchase-records li { min-width: 0; padding: 12px; border: 1px solid var(--rule); border-radius: 8px; overflow-wrap: anywhere; }
+  .purchase-record-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 10px; }
+  .purchase-record-heading strong, .purchase-record-subtitle { min-width: 0; }
+  .purchase-record-subtitle { color: var(--muted); }
+  .purchase-record-fields { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 14px; margin-top: 10px; }
+  .purchase-record-fields > div { padding-top: 6px; border-top: 1px solid var(--rule); }
+  .purchase-record-fields dt { color: var(--muted); font-size: .77rem; }
+  .purchase-record-fields dd { margin-top: 1px; font-weight: 650; font-variant-numeric: tabular-nums; }
 }
 
 @media (max-width: 760px) {
@@ -392,11 +402,8 @@ tbody tr:hover { background: var(--surface-low); }
   .trend-plot { height: 204px; }
   .trend-scale, .trend-label { font-size: .65rem; }
   .group-panel .analytics-heading { padding: 13px 11px; }
-  .report-table th, .report-table td { padding-inline: 7px; }
   .filter-panel { padding: 11px; }
-  .filter-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .dashboard-search input, .form-field input, .form-field select { font-size: 16px; }
-  .mobile-scroll-note { display: block; padding: 7px 9px; color: var(--muted); font-size: .75rem; }
 }
 
 @media (max-width: 420px) {
@@ -414,6 +421,10 @@ tbody tr:hover { background: var(--surface-low); }
 
 @media (max-width: 540px) {
   .report-fields { grid-template-columns: minmax(0, 1fr); }
+}
+
+@media (max-width: 360px) {
+  .filter-grid .form-field:has(input[type="date"]) { grid-column: 1 / -1; }
 }
 
 @media (prefers-reduced-motion: reduce) {
