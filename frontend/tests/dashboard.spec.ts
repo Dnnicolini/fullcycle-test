@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import type {
   BreakdownRequest,
   BreakdownResult,
+  IntegrationStatus,
   PurchaseQueueStatus,
   PurchaseSummary,
   SearchRequest,
@@ -29,6 +30,10 @@ const summary: PurchaseSummary = {
   productTotalCents: 4500,
   productAverageCents: 2250,
 };
+const emptyIntegrations: IntegrationStatus = {
+  webhook: { status: "observed", lastDelivery: null },
+  worker: { status: "observed", lastProcessing: null },
+};
 
 function results(items: SearchResult["items"], page = 1, totalPages = 1): SearchResult {
   return {
@@ -40,7 +45,7 @@ function results(items: SearchResult["items"], page = 1, totalPages = 1): Search
 async function mockDashboard(page: Page, authenticated = () => true) {
   async function respond(
     route: Route,
-    json: PurchaseSummary | BreakdownResult | SearchResult | PurchaseQueueStatus,
+    json: PurchaseSummary | BreakdownResult | SearchResult | PurchaseQueueStatus | IntegrationStatus,
   ) {
     await (authenticated()
       ? route.fulfill({ json })
@@ -56,6 +61,10 @@ async function mockDashboard(page: Page, authenticated = () => true) {
   await page.route("**/api/dashboard/queue", (route) => {
     expect(route.request().method()).toBe("GET");
     return respond(route, { status: "online", pending: 0, failed: 0 });
+  });
+  await page.route("**/api/dashboard/integrations", (route) => {
+    expect(route.request().method()).toBe("GET");
+    return respond(route, emptyIntegrations);
   });
   await page.route("**/api/purchases/search", (route) => respond(route, results([purchase])));
   await page.route("**/api/purchases/summary", (route) => respond(route, summary));
@@ -264,6 +273,76 @@ test("mostra a fila WooCommerce e recupera a conexão sem recarregar o gráfico"
   await expect(queue.getByText("Com falha", { exact: true })).toBeVisible();
   await expect(queue.getByText("1", { exact: true })).toBeVisible();
   expect(summaryRequests).toBe(previousSummaryRequests);
+});
+
+test("atualiza os diagnósticos na aba Integrações quando o RabbitMQ fica indisponível", async ({ page }) => {
+  await mockDashboard(page);
+  const occurredAt = "2026-12-10T17:45:00Z";
+  let integrations: IntegrationStatus = {
+    webhook: { status: "observed", lastDelivery: { occurredAt, outcome: "queued" } },
+    worker: { status: "observed", lastProcessing: { occurredAt, outcome: "created" } },
+  };
+  let queueStatus: PurchaseQueueStatus = { status: "online", pending: 3, failed: 1 };
+  await page.route("**/api/dashboard/integrations", (route) => {
+    expect(route.request().method()).toBe("GET");
+    return route.fulfill({ json: integrations });
+  });
+  await page.route("**/api/dashboard/queue", (route) => route.fulfill({ json: queueStatus }));
+
+  await page.goto("/");
+  const menuLink = page.getByRole("link", { name: "Integrações", exact: true });
+  await menuLink.click();
+  await expect(page).toHaveURL(/\/integracoes$/);
+  await expect(menuLink).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("heading", { name: "Integrações", exact: true })).toBeVisible();
+
+  const webhook = page.getByRole("region", { name: "Webhook do WooCommerce" });
+  const queue = page.getByRole("region", { name: "Fila de pedidos" });
+  const worker = page.getByRole("region", { name: "Último processamento" });
+  await expect(webhook.getByText("Aceito na fila", { exact: true })).toBeVisible();
+  await expect(webhook.locator("time")).toHaveAttribute("datetime", occurredAt);
+  await expect(worker.getByText("Compra registrada", { exact: true })).toBeVisible();
+  await expect(worker.locator("time")).toHaveAttribute("datetime", occurredAt);
+  await expect(queue.getByText("RabbitMQ acessível")).toBeVisible();
+  await expect(queue.getByText("Aguardando", { exact: true })).toBeVisible();
+  await expect(queue.getByText("3", { exact: true })).toBeVisible();
+  await expect(queue.getByText("Com falha", { exact: true })).toBeVisible();
+  await expect(queue.getByText("1", { exact: true })).toBeVisible();
+
+  const laterDelivery = "2026-12-10T17:50:00Z";
+  integrations = {
+    ...integrations,
+    webhook: { status: "observed", lastDelivery: { occurredAt: laterDelivery, outcome: "publish_failed" } },
+  };
+  queueStatus = { status: "offline", pending: null, failed: null };
+  await page.getByRole("button", { name: "Atualizar", exact: true }).click();
+
+  await expect(queue.getByText("RabbitMQ indisponível")).toBeVisible();
+  await expect(queue.getByText("Aguardando", { exact: true })).toHaveCount(0);
+  await expect(webhook.getByText("Falha ao publicar", { exact: true })).toBeVisible();
+  await expect(webhook.locator("time")).toHaveAttribute("datetime", laterDelivery);
+  await expect(worker.getByText("Compra registrada", { exact: true })).toBeVisible();
+});
+
+test("abre Integrações no mobile com fila zerada e sem entregas registradas", async ({ page }) => {
+  await page.setViewportSize({ width: 320, height: 844 });
+  await mockDashboard(page);
+  await page.goto("/");
+  const menuLink = page.getByRole("link", { name: "Integrações", exact: true });
+  await expect(menuLink).toBeInViewport();
+  await menuLink.press("Enter");
+  await expect(page).toHaveURL(/\/integracoes$/);
+
+  const webhook = page.getByRole("region", { name: "Webhook do WooCommerce" });
+  const queue = page.getByRole("region", { name: "Fila de pedidos" });
+  const worker = page.getByRole("region", { name: "Último processamento" });
+  await expect(webhook.getByText("Nenhum contato registrado.")).toBeVisible();
+  await expect(worker.getByText("Nenhum processamento registrado.")).toBeVisible();
+  await expect(webhook.locator("time")).toHaveCount(0);
+  await expect(worker.locator("time")).toHaveCount(0);
+  await expect(queue.getByText("0", { exact: true })).toHaveCount(2);
+  const widths = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
+  expect(widths[0]).toBeLessThanOrEqual(widths[1]);
 });
 
 test("busca referência pelo atalho e abre a página de transações filtrada", async ({ page }) => {

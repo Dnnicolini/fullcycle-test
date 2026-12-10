@@ -12,8 +12,11 @@ use Symfony\Component\Messenger\Exception\UnrecoverableMessageHandlingException;
 #[AsMessageHandler(fromTransport: 'purchase_events')]
 final readonly class WooCommercePurchaseHandler
 {
-    public function __construct(private WooCommercePurchaseCipher $cipher, private RegisterPurchase $registerPurchase)
-    {
+    public function __construct(
+        private WooCommercePurchaseCipher $cipher,
+        private RegisterPurchase $registerPurchase,
+        private WooCommerceActivity $activity,
+    ) {
     }
 
     public function __invoke(WooCommercePurchaseMessage $message): void
@@ -32,6 +35,7 @@ final readonly class WooCommercePurchaseHandler
             throw new \RuntimeException('Não foi possível registrar a compra enfileirada.');
         }
 
+        $this->activity->recordProcessing($result->created);
         error_log(sprintf('woocommerce delivery=%s result=%s', $message->deliveryId, $result->created ? 'created' : 'duplicate'));
     }
 }

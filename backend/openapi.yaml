@@ -51,6 +51,47 @@ paths:
                       failed: {type: 'null'}
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
+  /api/dashboard/integrations:
+    get:
+      operationId: getIntegrationStatus
+      security: [{DashboardSession: []}]
+      responses:
+        '200':
+          description: Última entrega autenticada e último processamento concluído do WooCommerce. Um registro nulo indica ausência de observação quando a consulta está disponível.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [webhook, worker]
+                properties:
+                  webhook:
+                    type: object
+                    required: [status, lastDelivery]
+                    properties:
+                      status: {type: string, enum: [observed, unavailable]}
+                      lastDelivery:
+                        oneOf:
+                          - type: 'null'
+                          - type: object
+                            required: [occurredAt, outcome]
+                            properties:
+                              occurredAt: {type: string, format: date-time}
+                              outcome: {type: string, enum: [queued, ignored, invalid_order, publish_failed]}
+                  worker:
+                    type: object
+                    required: [status, lastProcessing]
+                    properties:
+                      status: {type: string, enum: [observed, unavailable]}
+                      lastProcessing:
+                        oneOf:
+                          - type: 'null'
+                          - type: object
+                            required: [occurredAt, outcome]
+                            properties:
+                              occurredAt: {type: string, format: date-time}
+                              outcome: {type: string, enum: [created, duplicate]}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
   /api/dashboard/login:
     post:
       operationId: login

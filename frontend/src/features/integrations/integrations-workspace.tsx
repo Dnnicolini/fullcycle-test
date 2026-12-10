@@ -1,0 +1,138 @@
+"use client";
+
+import { useState } from "react";
+import { CheckCircleIcon, GearSixIcon, GraphIcon, StackIcon, type Icon } from "@phosphor-icons/react";
+import { useDashboardControls } from "@/features/dashboard/dashboard-shell";
+import { formatCount } from "@/features/purchases/format";
+import { PanelFeedback } from "@/features/purchases/panel-feedback";
+import { useRemoteQuery, type QueryState } from "@/features/purchases/use-remote-query";
+import { getIntegrationStatus, getPurchaseQueueStatus, type IntegrationStatus, type PurchaseQueueStatus } from "@/lib/api/client";
+
+const activityTime = new Intl.DateTimeFormat("pt-BR", {
+  dateStyle: "short",
+  timeStyle: "short",
+  timeZone: "America/Porto_Velho",
+});
+
+const webhookOutcomes = {
+  queued: { label: "Aceito na fila", tone: "positive" },
+  ignored: { label: "Pedido ignorado", tone: "neutral" },
+  invalid_order: { label: "Pedido inválido", tone: "warning" },
+  publish_failed: { label: "Falha ao publicar", tone: "error" },
+} satisfies Record<NonNullable<IntegrationStatus["webhook"]["lastDelivery"]>["outcome"], { label: string; tone: string }>;
+
+function IntegrationTitle({ id, title, subtitle, icon: Icon }: {
+  id: string;
+  title: string;
+  subtitle?: string;
+  icon: Icon;
+}) {
+  return (
+    <div className="integration-title">
+      <span className="integration-icon"><Icon aria-hidden="true" /></span>
+      <div>
+        <h2 id={id}>{title}</h2>
+        {subtitle && <p>{subtitle}</p>}
+      </div>
+    </div>
+  );
+}
+
+function ActivityTime({ occurredAt }: { occurredAt: string }) {
+  return <time dateTime={occurredAt}>{activityTime.format(new Date(occurredAt))}</time>;
+}
+
+function WebhookPanel({ activity, onRetry }: { activity: QueryState<IntegrationStatus>; onRetry: () => void }) {
+  const webhook = activity.status === "success" ? activity.data.webhook : null;
+  const delivery = webhook?.status === "observed" ? webhook.lastDelivery : null;
+  const outcome = delivery && webhookOutcomes[delivery.outcome];
+
+  return (
+    <section className="integration-panel data-panel" aria-labelledby="webhook-title">
+      <header className="integration-panel-header">
+        <IntegrationTitle id="webhook-title" title="Webhook do WooCommerce" subtitle="Último contato autenticado" icon={GraphIcon} />
+        {outcome && <span className="integration-signal" data-tone={outcome.tone} role="status">{outcome.label}</span>}
+      </header>
+      <div className="integration-panel-body">
+        {activity.status === "loading" && <PanelFeedback message="Consultando o webhook…" loading />}
+        {(activity.status === "error" || webhook?.status === "unavailable") && (
+          <PanelFeedback message="Não foi possível consultar o webhook." onRetry={onRetry} />
+        )}
+        {webhook?.status === "observed" && (delivery ? (
+          <dl className="webhook-contact">
+            <dt>Recebido em</dt>
+            <dd><ActivityTime occurredAt={delivery.occurredAt} /></dd>
+          </dl>
+        ) : <p className="integration-note" role="status">Nenhum contato registrado.</p>)}
+        <code className="webhook-path">POST /api/webhooks/woocommerce</code>
+      </div>
+    </section>
+  );
+}
+
+function QueuePanel({ queue, onRetry }: { queue: QueryState<PurchaseQueueStatus>; onRetry: () => void }) {
+  const status = queue.status === "success" ? queue.data : null;
+
+  return (
+    <section className="integration-panel data-panel" aria-labelledby="integration-queue-title">
+      <header className="integration-panel-header">
+        <IntegrationTitle id="integration-queue-title" title="Fila de pedidos" icon={StackIcon} />
+        {status?.status === "online" && <span className="integration-signal" data-tone="positive" role="status">RabbitMQ acessível</span>}
+      </header>
+      <div className="integration-panel-body">
+        {queue.status === "loading" && <PanelFeedback message="Consultando a fila…" loading />}
+        {queue.status === "error" && <PanelFeedback message="Não foi possível consultar a fila." onRetry={onRetry} />}
+        {status?.status === "offline" && <PanelFeedback message="RabbitMQ indisponível." onRetry={onRetry} />}
+        {status?.status === "online" && (
+          <dl className="queue-counts integration-counts">
+            <div>
+              <dt>Aguardando</dt>
+              <dd>{formatCount(status.pending)}</dd>
+            </div>
+            <div data-has-failures={status.failed > 0}>
+              <dt>Com falha</dt>
+              <dd>{formatCount(status.failed)}</dd>
+            </div>
+          </dl>
+        )}
+      </div>
+    </section>
+  );
+}
+
+function ProcessingPanel({ activity }: { activity: QueryState<IntegrationStatus> }) {
+  const worker = activity.status === "success" ? activity.data.worker : null;
+  const processing = worker?.status === "observed" ? worker.lastProcessing : null;
+
+  return (
+    <section className="integration-processing data-panel" aria-labelledby="processing-title">
+      <IntegrationTitle id="processing-title" title="Último processamento" icon={GearSixIcon} />
+      {activity.status === "loading" && <p className="integration-note" role="status">Consultando o processamento…</p>}
+      {(activity.status === "error" || worker?.status === "unavailable") && (
+        <p className="integration-note" role="status">Não foi possível consultar o processamento.</p>
+      )}
+      {worker?.status === "observed" && (processing ? (
+        <div className="processing-result">
+          <span><CheckCircleIcon aria-hidden="true" />{processing.outcome === "created" ? "Compra registrada" : "Compra já registrada"}</span>
+          <ActivityTime occurredAt={processing.occurredAt} />
+        </div>
+      ) : <p className="integration-note" role="status">Nenhum processamento registrado.</p>)}
+    </section>
+  );
+}
+
+export function IntegrationsWorkspace() {
+  const { revision, onUnauthorized } = useDashboardControls();
+  const [activityRetries, setActivityRetries] = useState(0);
+  const [queueRetries, setQueueRetries] = useState(0);
+  const activity = useRemoteQuery(getIntegrationStatus, null, revision + activityRetries, onUnauthorized);
+  const queue = useRemoteQuery(getPurchaseQueueStatus, null, revision + queueRetries, onUnauthorized);
+
+  return (
+    <div className="integration-grid">
+      <WebhookPanel activity={activity} onRetry={() => setActivityRetries((count) => count + 1)} />
+      <QueuePanel queue={queue} onRetry={() => setQueueRetries((count) => count + 1)} />
+      <ProcessingPanel activity={activity} />
+    </div>
+  );
+}

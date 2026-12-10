@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  ArrowClockwiseIcon, ChartBarIcon, CubeIcon, MagnifyingGlassIcon, ReceiptIcon,
+  ArrowClockwiseIcon, ChartBarIcon, CubeIcon, MagnifyingGlassIcon, PlugsIcon, ReceiptIcon,
   SignOutIcon, SquaresFourIcon, UsersIcon,
 } from "@phosphor-icons/react";
 import Link from "next/link";
@@ -18,6 +18,7 @@ const menu = [
   { href: "/clientes", label: "Clientes", icon: UsersIcon },
   { href: "/produtos", label: "Produtos", icon: CubeIcon },
   { href: "/relatorios", label: "Relatórios", icon: ChartBarIcon },
+  { href: "/integracoes", label: "Integrações", icon: PlugsIcon },
 ];
 
 type DashboardControls = {

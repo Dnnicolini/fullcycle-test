@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Tests;
 
+use App\Integration\WooCommerce\WooCommerceActivity;
 use App\Integration\WooCommerce\WooCommercePurchaseMessage;
 use Doctrine\DBAL\Connection;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
@@ -28,7 +29,7 @@ final class PurchaseApiTest extends WebTestCase
         $this->browser = self::createClient();
         $this->database = self::getContainer()->get(Connection::class);
         self::assertSame('arctron_test', $this->database->fetchOne('SELECT current_database()'));
-        $this->database->executeStatement('TRUNCATE purchase_items, purchases, customers, products RESTART IDENTITY');
+        $this->database->executeStatement('TRUNCATE purchase_items, purchases, customers, products, woocommerce_activity RESTART IDENTITY');
     }
 
     public function testSessionCredentialsAndOriginBoundaries(): void
@@ -36,6 +37,8 @@ final class PurchaseApiTest extends WebTestCase
         $this->browser->request('GET', '/api/dashboard/session');
         self::assertResponseStatusCodeSame(401);
         $this->browser->request('GET', '/api/dashboard/queue');
+        self::assertResponseStatusCodeSame(401);
+        $this->browser->request('GET', '/api/dashboard/integrations');
         self::assertResponseStatusCodeSame(401);
         self::assertSame(401, $this->post('/api/purchases/search'));
         self::assertSame(401, $this->post('/api/purchases/summary', server: $this->authorization()));
@@ -166,13 +169,18 @@ final class PurchaseApiTest extends WebTestCase
             'HTTP_X_WC_WEBHOOK_SIGNATURE' => 'assinatura-incorreta',
         ]));
         self::assertCount(0, $this->purchaseTransport()->getSent());
+        self::assertSame(0, (int) $this->database->fetchOne('SELECT COUNT(*) FROM woocommerce_activity'));
         self::assertSame(204, $this->webhook(['status' => 'pending'] + $order));
         self::assertCount(0, $this->purchaseTransport()->getSent());
+        self::assertSame('ignored', $this->activityOutcome('webhook'));
         self::assertSame(422, $this->webhook(['billing' => []] + $order));
         self::assertCount(0, $this->purchaseTransport()->getSent());
+        self::assertSame('invalid_order', $this->activityOutcome('webhook'));
 
         self::assertSame(202, $this->webhook($order));
         self::assertSame(0, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+        self::assertSame('queued', $this->activityOutcome('webhook'));
+        self::assertFalse($this->activityOutcome('worker'));
         $transport = $this->purchaseTransport();
         self::assertCount(1, $transport->getSent());
         $envelope = $transport->getSent()[0];
@@ -183,6 +191,7 @@ final class PurchaseApiTest extends WebTestCase
         }
         $this->consumePurchases();
         self::assertCount(1, $transport->getAcknowledged());
+        self::assertSame('created', $this->activityOutcome('worker'));
 
         $order['status'] = 'completed';
         self::assertSame(202, $this->webhook($order));
@@ -193,6 +202,21 @@ final class PurchaseApiTest extends WebTestCase
         self::assertSame($order['customer_note'], $this->database->fetchOne('SELECT notes FROM purchases'));
         self::assertSame(700, (int) $this->database->fetchOne('SELECT subtotal_cents FROM purchase_items'));
         self::assertSame(233, (int) $this->database->fetchOne('SELECT unit_price_cents FROM purchase_items'));
+
+        $this->login();
+        $this->browser->request('GET', '/api/dashboard/integrations');
+        self::assertResponseIsSuccessful();
+        self::assertTrue($this->browser->getResponse()->headers->hasCacheControlDirective('no-store'));
+        $diagnostics = $this->response();
+        self::assertSame(['webhook', 'worker'], array_keys($diagnostics));
+        foreach (['webhook' => 'lastDelivery', 'worker' => 'lastProcessing'] as $signal => $event) {
+            self::assertSame(['status', $event], array_keys($diagnostics[$signal]));
+            self::assertSame('observed', $diagnostics[$signal]['status']);
+            self::assertSame(['outcome', 'occurredAt'], array_keys($diagnostics[$signal][$event]));
+            self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/D', $diagnostics[$signal][$event]['occurredAt']);
+        }
+        self::assertSame('queued', $diagnostics['webhook']['lastDelivery']['outcome']);
+        self::assertSame('duplicate', $diagnostics['worker']['lastProcessing']['outcome']);
     }
 
     public function testInvalidSealedPurchaseMovesToFailureTransport(): void
@@ -226,6 +250,55 @@ final class PurchaseApiTest extends WebTestCase
         self::assertResponseHeaderSame('Retry-After', '5');
         self::assertStringNotContainsString('mensagem-interna-do-broker', $this->browser->getResponse()->getContent());
         self::assertSame(0, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+        self::assertSame('publish_failed', $this->activityOutcome('webhook'));
+    }
+
+    public function testDashboardIntegrationActivityStartsEmptyAndKeepsTheLatestDelivery(): void
+    {
+        $this->login();
+        $this->browser->request('GET', '/api/dashboard/integrations');
+        self::assertResponseIsSuccessful();
+        self::assertSame([
+            'webhook' => ['status' => 'observed', 'lastDelivery' => null],
+            'worker' => ['status' => 'observed', 'lastProcessing' => null],
+        ], $this->response());
+
+        $activity = self::getContainer()->get(WooCommerceActivity::class);
+        $activity->recordDelivery('queued', new \DateTimeImmutable('2026-12-10T08:42:01.123456-04:00'));
+        $activity->recordDelivery('ignored', new \DateTimeImmutable('2026-12-10T12:42:01.123455Z'));
+
+        $this->browser->request('GET', '/api/dashboard/integrations');
+        self::assertResponseIsSuccessful();
+        self::assertSame([
+            'webhook' => [
+                'status' => 'observed',
+                'lastDelivery' => ['outcome' => 'queued', 'occurredAt' => '2026-12-10T12:42:01.123456Z'],
+            ],
+            'worker' => ['status' => 'observed', 'lastProcessing' => null],
+        ], $this->response());
+    }
+
+    public function testUnavailableActivityStoreDoesNotBlockThePurchaseWorkflow(): void
+    {
+        $this->browser->disableReboot();
+        $database = $this->createMock(Connection::class);
+        $failure = new class('isolated diagnostics failure') extends \RuntimeException implements \Doctrine\DBAL\Exception {};
+        $database->expects(self::exactly(2))->method('executeStatement')->willThrowException($failure);
+        $database->expects(self::once())->method('fetchAllAssociativeIndexed')->willThrowException($failure);
+        self::getContainer()->set(WooCommerceActivity::class, new WooCommerceActivity($database));
+
+        self::assertSame(202, $this->webhook($this->order()));
+        $this->consumePurchases();
+        self::assertCount(1, $this->purchaseTransport()->getAcknowledged());
+        self::assertSame(1, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+
+        $this->login();
+        $this->browser->request('GET', '/api/dashboard/integrations');
+        self::assertResponseIsSuccessful();
+        self::assertSame([
+            'webhook' => ['status' => 'unavailable', 'lastDelivery' => null],
+            'worker' => ['status' => 'unavailable', 'lastProcessing' => null],
+        ], $this->response());
     }
 
     public function testDashboardQueueReportsReadyCountsOrUnavailability(): void
@@ -368,6 +441,11 @@ final class PurchaseApiTest extends WebTestCase
     private function purchaseTransport(): InMemoryTransport
     {
         return self::getContainer()->get('messenger.transport.purchase_events');
+    }
+
+    private function activityOutcome(string $signal): string|false
+    {
+        return $this->database->fetchOne('SELECT outcome FROM woocommerce_activity WHERE signal = ?', [$signal]);
     }
 
     private function consumePurchases(): void

@@ -20,6 +20,7 @@ services:
         arguments:
             $key: '%env(CPF_LOOKUP_KEY)%'
 
+    App\Integration\WooCommerce\WooCommerceActivity: ~
     App\Integration\WooCommerce\WooCommerceOrderMapper: ~
     App\Integration\WooCommerce\WooCommercePurchaseHandler: ~
     App\Integration\WooCommerce\WooCommercePurchaseCipher:

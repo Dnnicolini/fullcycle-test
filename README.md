@@ -39,7 +39,9 @@ docker compose --env-file .local/compose.vars --profile commerce stop
 
 O Action Scheduler envia a atualização à API. Depois de validar o HMAC e o pedido, o receptor publica no RabbitMQ e retorna `202` após a confirmação do broker. O `purchase-worker` consome `purchase_events` e confirma a mensagem depois do registro transacional. A referência `woo:<id>` continua única mesmo quando a mensagem é entregue mais de uma vez.
 
-Para demonstrar o processamento assíncrono, pare o worker, faça um pedido fictício na loja e aguarde a entrega do webhook. Clique em **Atualizar** na visão geral para ver a mensagem aguardando. Ao iniciar o worker, o pedido aparece em Transações e a contagem de pendentes volta a zero.
+Abra [Integrações](http://127.0.0.1:3100/integracoes) para consultar a conexão com o RabbitMQ, as contagens da fila, o último webhook autenticado e o último processamento concluído. Clique em **Atualizar** para consultar os sinais novamente. A data do processamento registra uma conclusão do worker e serve como evidência da atividade passada. Até o primeiro contato registrado, o status do webhook aparece sem observação.
+
+Para demonstrar o processamento assíncrono, pare o worker, faça um pedido fictício na loja e aguarde a entrega do webhook. Na aba **Integrações**, atualize a tela e confira a entrega aceita e a mensagem aguardando. Ao iniciar o worker, o pedido aparece em Transações e a contagem de pendentes volta a zero.
 
 ```bash
 compose=(docker compose --env-file .local/compose.vars --profile commerce)
@@ -70,6 +72,7 @@ O [contrato OpenAPI](backend/openapi.yaml) descreve os corpos, as respostas e as
 | `POST /api/dashboard/login` | Origem do dashboard | Inicia a sessão do operador |
 | `GET /api/dashboard/session` | Sessão de leitura | Confirma a sessão do operador |
 | `GET /api/dashboard/queue` | Sessão de leitura | Conexão com o RabbitMQ e contagens da fila de pedidos |
+| `GET /api/dashboard/integrations` | Sessão de leitura | Data e resultado da última entrega autenticada e do último processamento concluído |
 | `POST /api/dashboard/logout` | Sessão e origem do dashboard | Encerra a sessão |
 | `POST /api/purchases` | Bearer de escrita | Registra uma compra e devolve seu ID |
 | `POST /api/purchases/search` | Sessão de leitura | Listagem paginada com filtros combináveis |
