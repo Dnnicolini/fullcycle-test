@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+umask 077
+
+commerce=true
+case "${1:-}" in
+    '') ;;
+    --core-only) commerce=false ;;
+    *) printf 'Uso: %s [--core-only]\n' "$0" >&2; exit 2 ;;
+esac
+
+command -v openssl >/dev/null || { printf 'O setup precisa do comando openssl.\n' >&2; exit 1; }
+docker compose version >/dev/null
+docker info >/dev/null
+
+mkdir -p .local
+credentials=.local/compose.vars
+
+if [[ ! -f "$credentials" ]]; then
+    scratch=$(mktemp .local/compose.XXXXXX)
+    trap 'rm -f -- "$scratch"' EXIT
+
+    dashboard_password=$(openssl rand -hex 16)
+    dashboard_hash=$(printf '%s' "$dashboard_password" | docker run --rm -i php:8.4-apache \
+        php -r 'echo password_hash(stream_get_contents(STDIN), PASSWORD_BCRYPT);')
+
+    cat > "$scratch" <<EOF
+POSTGRES_PASSWORD='$(openssl rand -hex 24)'
+APP_SECRET='$(openssl rand -hex 32)'
+DASHBOARD_USER='operador'
+DASHBOARD_PASSWORD='$dashboard_password'
+DASHBOARD_PASSWORD_HASH='$dashboard_hash'
+PURCHASE_WRITE_TOKEN='$(openssl rand -hex 32)'
+CPF_LOOKUP_KEY='$(openssl rand -hex 32)'
+WOOCOMMERCE_WEBHOOK_SECRET='$(openssl rand -hex 32)'
+SHOP_DATABASE_PASSWORD='$(openssl rand -hex 24)'
+SHOP_DATABASE_ROOT_PASSWORD='$(openssl rand -hex 24)'
+SHOP_ADMIN_USER='gerente'
+SHOP_ADMIN_PASSWORD='$(openssl rand -hex 16)'
+EOF
+    if ! ln -- "$scratch" "$credentials" 2>/dev/null && [[ ! -f "$credentials" ]]; then
+        printf 'Não foi possível salvar as credenciais em %s.\n' "$credentials" >&2
+        exit 1
+    fi
+fi
+
+compose=(docker compose --env-file "$credentials")
+
+printf 'Subindo o dashboard, a API e o PostgreSQL.\n'
+"${compose[@]}" up --build --wait --wait-timeout 120 db api web
+"${compose[@]}" exec -T --user www-data api php bin/console doctrine:migrations:migrate --no-interaction --allow-no-migration
+
+if [[ "$commerce" == true ]]; then
+    printf 'Preparando a loja de teste.\n'
+    "${compose[@]}" --profile commerce up --build --wait --wait-timeout 120 shop
+    "${compose[@]}" --profile commerce exec -T shop /opt/arctron/provision-shop
+    "${compose[@]}" --profile commerce up -d shop-worker
+fi
+
+printf '\nDashboard: http://127.0.0.1:3100\nAPI: http://127.0.0.1:8180/api/health\n'
+if [[ "$commerce" == true ]]; then
+    printf 'Loja: http://127.0.0.1:8181\nPainel da loja: http://127.0.0.1:8181/wp-admin/\n'
+fi
+printf 'Credenciais locais: %s/%s\n' "$PWD" "$credentials"

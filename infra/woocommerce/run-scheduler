@@ -1,0 +1,14 @@
+#!/usr/bin/env sh
+set -eu
+
+cd /var/www/html
+trap 'exit 0' TERM INT
+
+while :; do
+    if ! php -d memory_limit=512M /usr/local/bin/wp --url=http://127.0.0.1:8181 \
+        action-scheduler run --hooks=woocommerce_deliver_webhook_async --batches=1 --quiet; then
+        printf 'Fila de webhooks indisponível. Tentando novamente.\n' >&2
+    fi
+    sleep 5 &
+    wait "$!"
+done

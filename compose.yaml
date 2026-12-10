@@ -1,0 +1,131 @@
+name: arctron
+
+services:
+  db:
+    image: postgres:16-bookworm
+    command: [postgres, '-c', log_error_verbosity=terse, '-c', log_parameter_max_length_on_error=0]
+    environment:
+      POSTGRES_DB: arctron
+      POSTGRES_USER: arctron
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Execute ./bin/setup}
+    volumes:
+      - purchases-data:/var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U arctron -d arctron]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  api:
+    build: ./backend
+    environment:
+      APP_ENV: prod
+      APP_DEBUG: '0'
+      APP_SECRET: ${APP_SECRET:?Execute ./bin/setup}
+      DATABASE_URL: postgresql://arctron:${POSTGRES_PASSWORD:?Execute ./bin/setup}@db:5432/arctron?serverVersion=16&charset=utf8
+      DASHBOARD_ORIGIN: http://127.0.0.1:3100
+      DASHBOARD_USER: ${DASHBOARD_USER:?Execute ./bin/setup}
+      DASHBOARD_PASSWORD_HASH: ${DASHBOARD_PASSWORD_HASH:?Execute ./bin/setup}
+      PURCHASE_WRITE_TOKEN: ${PURCHASE_WRITE_TOKEN:?Execute ./bin/setup}
+      CPF_LOOKUP_KEY: ${CPF_LOOKUP_KEY:?Execute ./bin/setup}
+      WOOCOMMERCE_WEBHOOK_SECRET: ${WOOCOMMERCE_WEBHOOK_SECRET:?Execute ./bin/setup}
+    ports:
+      - 127.0.0.1:8180:80
+    depends_on:
+      db:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --output, /dev/null, 'http://127.0.0.1/api/health']
+      interval: 3s
+      timeout: 3s
+      retries: 25
+
+  web:
+    build: ./frontend
+    ports:
+      - 127.0.0.1:3100:3000
+    healthcheck:
+      test: [CMD, node, '-e', 'fetch("http://127.0.0.1:3000/").then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))']
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  test-db:
+    profiles: [test]
+    image: postgres:16-bookworm
+    environment:
+      POSTGRES_DB: arctron_test
+      POSTGRES_USER: arctron_test
+      POSTGRES_PASSWORD: arctron_test
+    tmpfs:
+      - /var/lib/postgresql/data
+    healthcheck:
+      test: [CMD-SHELL, pg_isready -U arctron_test -d arctron_test]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  shop-db:
+    profiles: [commerce]
+    image: mariadb:11.4
+    environment:
+      MARIADB_DATABASE: shop
+      MARIADB_USER: shop
+      MARIADB_PASSWORD: ${SHOP_DATABASE_PASSWORD:?Execute ./bin/setup}
+      MARIADB_ROOT_PASSWORD: ${SHOP_DATABASE_ROOT_PASSWORD:?Execute ./bin/setup}
+    volumes:
+      - shop-data:/var/lib/mysql
+    healthcheck:
+      test: [CMD, healthcheck.sh, --connect, --innodb_initialized]
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  shop:
+    profiles: [commerce]
+    image: arctron-shop:local
+    build: ./infra/woocommerce
+    environment: &shop-environment
+      WORDPRESS_DB_HOST: shop-db
+      WORDPRESS_DB_NAME: shop
+      WORDPRESS_DB_USER: shop
+      WORDPRESS_DB_PASSWORD: ${SHOP_DATABASE_PASSWORD:?Execute ./bin/setup}
+      WORDPRESS_CONFIG_EXTRA: |
+        define('DISABLE_WP_CRON', true);
+        define('AUTOMATIC_UPDATER_DISABLED', true);
+      SHOP_ADMIN_USER: ${SHOP_ADMIN_USER:?Execute ./bin/setup}
+      SHOP_ADMIN_PASSWORD: ${SHOP_ADMIN_PASSWORD:?Execute ./bin/setup}
+      WOOCOMMERCE_WEBHOOK_SECRET: ${WOOCOMMERCE_WEBHOOK_SECRET:?Execute ./bin/setup}
+    volumes: &shop-volumes
+      - shop-files:/var/www/html
+      - ./infra/woocommerce/arctron-local.php:/var/www/html/wp-content/mu-plugins/arctron-local.php:ro
+    ports:
+      - 127.0.0.1:8181:80
+    depends_on:
+      shop-db:
+        condition: service_healthy
+    healthcheck:
+      test: [CMD, curl, --fail, --silent, --output, /dev/null, 'http://127.0.0.1/wp-login.php']
+      interval: 3s
+      timeout: 3s
+      retries: 30
+
+  shop-worker:
+    profiles: [commerce]
+    image: arctron-shop:local
+    pull_policy: never
+    restart: unless-stopped
+    user: www-data
+    entrypoint: [/opt/arctron/run-scheduler]
+    environment:
+      <<: *shop-environment
+      HOME: /tmp
+    volumes: *shop-volumes
+    depends_on:
+      shop:
+        condition: service_healthy
+
+volumes:
+  purchases-data:
+  shop-data:
+  shop-files:

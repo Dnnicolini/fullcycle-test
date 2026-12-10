@@ -1,0 +1,28 @@
+#!/usr/bin/env sh
+set -eu
+
+cd /var/www/html
+wp_cli() {
+    wp --allow-root --url=http://127.0.0.1:8181 "$@"
+}
+
+if ! wp_cli core is-installed; then
+    wp_cli core install \
+        --title='Arctron Loja de Teste' \
+        --admin_user="$SHOP_ADMIN_USER" \
+        --admin_password="$SHOP_ADMIN_PASSWORD" \
+        --admin_email=gerente@arctron.example \
+        --skip-email
+    wp_cli option update blog_public 0
+    wp_cli rewrite structure '/%postname%/'
+fi
+
+if ! wp_cli plugin is-installed woocommerce; then
+    cp -R /usr/src/wordpress/wp-content/plugins/woocommerce /var/www/html/wp-content/plugins/woocommerce
+    chown -R www-data:www-data /var/www/html/wp-content/plugins/woocommerce
+fi
+if ! wp_cli plugin is-active woocommerce; then
+    wp_cli plugin activate woocommerce
+fi
+
+wp_cli eval 'require "/opt/arctron/provision.php";'
