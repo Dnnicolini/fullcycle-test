@@ -12,6 +12,7 @@
   --primary-hover: #1e28c9;
   --primary-soft: #eef0ff;
   --amber: #b45309;
+  --success: #166534;
   --sidebar: #0f1422;
   --sidebar-active: #1e293b;
   --sidebar-text: #f8fafc;
@@ -202,7 +203,8 @@ aside :focus-visible { outline-color: #b6beff; }
 .metric-note { margin-top: 6px; color: var(--subtle); font-size: .75rem; }
 
 .analysis-grid { display: grid; grid-template-columns: minmax(0, 1.9fr) minmax(0, 1fr); gap: 20px; align-items: start; }
-.trend-panel, .recent-panel { padding: 20px 22px; }
+.analysis-secondary { display: grid; gap: 20px; }
+.trend-panel, .recent-panel, .queue-panel { padding: 20px 22px; }
 .trend-panel { min-height: 420px; }
 .analytics-heading { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 6px 12px; }
 .analytics-heading h2 { font-size: 1rem; font-weight: 700; line-height: 1.3; }
@@ -235,7 +237,7 @@ aside :focus-visible { outline-color: #b6beff; }
 .trend-selection > div { min-width: 0; padding-inline: 13px; border-inline-start: 1px solid var(--rule); }
 .trend-selection > div:first-child { padding-inline-start: 0; border: 0; }
 .trend-selection > div:last-child { padding-inline-end: 0; }
-.trend-selection dt { color: var(--muted); font-size: .79rem; }
+.trend-selection dt, .queue-counts dt { color: var(--muted); font-size: .79rem; }
 .trend-selection dd { margin-top: 3px; font: 700 1.18rem/1.12 var(--headline); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
 
 .recent-panel .analytics-heading { align-items: center; }
@@ -247,6 +249,14 @@ aside :focus-visible { outline-color: #b6beff; }
 .recent-meta, .recent-date { color: var(--muted); font-size: .78rem; margin-top: 3px; overflow-wrap: anywhere; }
 .recent-amount { font-weight: 700; font-variant-numeric: tabular-nums; }
 .recent-row > div:last-child { text-align: right; }
+.analysis-grid .analytics-heading .queue-integration { display: inline-flex; align-items: center; gap: 6px; margin: 0 0 7px; font-size: .8rem; font-weight: 650; }
+.queue-integration svg { color: var(--primary-hover); }
+.queue-online { display: inline-flex; align-items: center; gap: 6px; color: var(--success); font-size: .75rem; }
+.queue-online::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: currentColor; }
+.queue-counts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); margin-top: 14px; padding-top: 13px; border-top: 1px solid var(--rule); }
+.queue-counts > div + div { padding-inline-start: 16px; border-inline-start: 1px solid var(--rule); }
+.queue-counts dd { margin-top: 3px; font: 700 1.75rem/1.05 var(--headline); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.queue-counts [data-has-failures="true"] dd { color: var(--error); }
 
 .group-panel { overflow: hidden; }
 .group-panel .analytics-heading { padding: 16px 19px; border-bottom: 1px solid var(--rule); }
@@ -298,14 +308,15 @@ tbody tr:hover { background: var(--surface-low); }
 @media (max-width: 1180px) {
   :root { --sidebar-width: 200px; }
   .metric { padding-inline: 12px; }
-  .analysis-grid { gap: 16px; }
-  .trend-panel, .recent-panel { padding-inline: 17px; }
+  .analysis-grid, .analysis-secondary { gap: 16px; }
+  .trend-panel, .recent-panel, .queue-panel { padding-inline: 17px; }
 }
 
 @media (max-width: 1020px) {
   .metrics { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
   .metric { min-height: 96px; }
   .analysis-grid { grid-template-columns: minmax(0, 1fr); }
+  .analysis-secondary { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
 }
 
 @media (max-width: 760px) {
@@ -327,7 +338,8 @@ tbody tr:hover { background: var(--surface-low); }
   .metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .metric { padding: 11px 10px; min-height: 90px; }
   .metric:last-child { grid-column: 1 / -1; }
-  .trend-panel, .recent-panel { padding: 14px 12px; }
+  .analysis-secondary { grid-template-columns: minmax(0, 1fr); }
+  .trend-panel, .recent-panel, .queue-panel { padding: 14px 12px; }
   .trend-panel { min-height: auto; }
   .trend-plot { height: 204px; }
   .trend-scale, .trend-label { font-size: .65rem; }

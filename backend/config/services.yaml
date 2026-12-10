@@ -21,6 +21,15 @@ services:
             $key: '%env(CPF_LOOKUP_KEY)%'
 
     App\Integration\WooCommerce\WooCommerceOrderMapper: ~
+    App\Integration\WooCommerce\WooCommercePurchaseHandler: ~
+    App\Integration\WooCommerce\WooCommercePurchaseCipher:
+        arguments:
+            $appSecret: '%env(APP_SECRET)%'
+
+    App\Controller\DashboardQueueController:
+        arguments:
+            $purchases: '@messenger.transport.purchase_events'
+            $failures: '@messenger.transport.failed_purchase_events'
 
     App\Controller\PurchaseWriteController:
         arguments:

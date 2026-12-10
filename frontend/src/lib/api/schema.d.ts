@@ -36,6 +36,22 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/dashboard/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getPurchaseQueueStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/dashboard/login": {
         parameters: {
             query?: never;
@@ -331,6 +347,38 @@ export interface operations {
             403: components["responses"]["Error"];
         };
     };
+    getPurchaseQueueStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Conexão com o RabbitMQ e contagens de mensagens prontas. Não mede a atividade do worker. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @constant */
+                        status: "online";
+                        pending: number;
+                        failed: number;
+                    } | {
+                        /** @constant */
+                        status: "offline";
+                        pending: null;
+                        failed: null;
+                    };
+                };
+            };
+            401: components["responses"]["Error"];
+            403: components["responses"]["Error"];
+        };
+    };
     login: {
         parameters: {
             query?: never;
@@ -506,7 +554,14 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Evento processado, já registrado ou ignorado pelo status do pedido */
+            /** @description Pedido aceito na fila para processamento assíncrono */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Evento ignorado pelo status do pedido */
             204: {
                 headers: {
                     [name: string]: unknown;
@@ -515,7 +570,19 @@ export interface operations {
             };
             400: components["responses"]["Error"];
             401: components["responses"]["Error"];
+            413: components["responses"]["Error"];
+            415: components["responses"]["Error"];
             422: components["responses"]["Error"];
+            /** @description A publicação no RabbitMQ não foi confirmada */
+            503: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
         };
     };
 }

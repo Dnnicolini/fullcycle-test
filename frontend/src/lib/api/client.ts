@@ -20,6 +20,7 @@ export type BreakdownRequest = JsonRequest<BreakdownRoute>;
 export type BreakdownResult = JsonResponse<BreakdownRoute>;
 export type BreakdownGroup = BreakdownRequest["groupBy"];
 export type LoginInput = JsonRequest<"/api/dashboard/login">;
+export type PurchaseQueueStatus = paths["/api/dashboard/queue"]["get"]["responses"][200]["content"]["application/json"];
 
 export class ApiError extends Error {
   constructor(public readonly status: number, message: string) {
@@ -91,7 +92,7 @@ export async function login(input: LoginInput) {
   await post("/api/dashboard/login", input);
 }
 
-async function get(route: "/api/dashboard/session", signal: AbortSignal) {
+async function get(route: "/api/dashboard/session" | "/api/dashboard/queue", signal: AbortSignal) {
   const response = await fetch(route, {
     credentials: "same-origin",
     cache: "no-store",
@@ -104,6 +105,11 @@ async function get(route: "/api/dashboard/session", signal: AbortSignal) {
 
 export async function checkDashboardSession(_input: null, signal: AbortSignal) {
   await get("/api/dashboard/session", signal);
+}
+
+export async function getPurchaseQueueStatus(_input: null, signal: AbortSignal): Promise<PurchaseQueueStatus> {
+  const response = await get("/api/dashboard/queue", signal);
+  return response.json();
 }
 
 export async function logout() {

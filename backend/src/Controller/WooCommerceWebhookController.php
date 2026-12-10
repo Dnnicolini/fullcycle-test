@@ -6,18 +6,23 @@ namespace App\Controller;
 
 use App\Http\ApiRequest;
 use App\Integration\WooCommerce\WooCommerceOrderMapper;
+use App\Integration\WooCommerce\WooCommercePurchaseCipher;
+use App\Integration\WooCommerce\WooCommercePurchaseMessage;
 use App\Purchases\Application\InputProblem;
-use App\Purchases\Application\RegisterPurchase;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
+use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
 use Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException;
+use Symfony\Component\Messenger\Exception\TransportException;
+use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Routing\Attribute\Route;
 
 final readonly class WooCommerceWebhookController
 {
     public function __construct(
-        private RegisterPurchase $registerPurchase,
+        private MessageBusInterface $bus,
         private WooCommerceOrderMapper $mapper,
+        private WooCommercePurchaseCipher $cipher,
         #[\SensitiveParameter] private string $webhookSecret,
     ) {
         if (strlen($webhookSecret) < 32) {
@@ -43,19 +48,24 @@ final readonly class WooCommerceWebhookController
             throw InputProblem::field('status', 'Informe a situação do pedido.');
         }
 
-        if (in_array($status, ['processing', 'completed'], true)) {
-            $result = $this->registerPurchase->execute($this->mapper->map($order));
-            $outcome = $result->created ? 'created' : 'duplicate';
-        } else {
-            $outcome = 'ignored';
+        $deliveryId = WooCommercePurchaseMessage::normalizeDeliveryId($request->headers->get('X-WC-Webhook-Delivery-ID', ''));
+        if (!in_array($status, ['processing', 'completed'], true)) {
+            error_log(sprintf('woocommerce delivery=%s result=ignored', $deliveryId));
+
+            return new Response(status: Response::HTTP_NO_CONTENT);
         }
 
-        $deliveryId = $request->headers->get('X-WC-Webhook-Delivery-ID', '');
-        if (preg_match('/^[a-f0-9]{32}$/iD', $deliveryId) !== 1) {
-            $deliveryId = 'unavailable';
+        $purchase = $this->mapper->map($order);
+        $message = new WooCommercePurchaseMessage($this->cipher->seal($purchase), $deliveryId);
+        try {
+            $this->bus->dispatch($message);
+        } catch (TransportException) {
+            error_log(sprintf('woocommerce delivery=%s result=publish_failed', $deliveryId));
+            throw new ServiceUnavailableHttpException(5);
         }
-        error_log(sprintf('woocommerce delivery=%s result=%s', $deliveryId, $outcome));
 
-        return new Response(status: 204);
+        error_log(sprintf('woocommerce delivery=%s result=queued', $deliveryId));
+
+        return new Response(status: Response::HTTP_ACCEPTED);
     }
 }

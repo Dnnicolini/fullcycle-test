@@ -3,8 +3,10 @@ FROM composer:2 AS composer
 FROM php:8.4-apache AS runtime
 
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends curl git libpq-dev unzip \
-    && docker-php-ext-install -j"$(nproc)" pdo_pgsql \
+    && apt-get install -y --no-install-recommends curl git libpq-dev librabbitmq-dev unzip \
+    && docker-php-ext-install -j"$(nproc)" pcntl pdo_pgsql \
+    && printf '\n' | pecl install amqp-2.2.0 \
+    && docker-php-ext-enable amqp \
     && a2enmod rewrite \
     && a2disconf other-vhosts-access-log \
     && rm -rf /var/lib/apt/lists/*

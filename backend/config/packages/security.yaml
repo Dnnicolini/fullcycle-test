@@ -23,4 +23,4 @@ security:
                 interval: '1 minute'
     access_control:
         - { path: '^/api/purchases/(search|summary|breakdown)$', roles: ROLE_DASHBOARD_READER }
-        - { path: '^/api/dashboard/(session|logout)$', roles: ROLE_DASHBOARD_READER }
+        - { path: '^/api/dashboard/(session|logout|queue)$', roles: ROLE_DASHBOARD_READER }

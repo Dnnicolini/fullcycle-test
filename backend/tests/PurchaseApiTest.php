@@ -4,9 +4,16 @@ declare(strict_types=1);
 
 namespace App\Tests;
 
+use App\Integration\WooCommerce\WooCommercePurchaseMessage;
 use Doctrine\DBAL\Connection;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
+use Symfony\Component\Messenger\Event\WorkerRunningEvent;
+use Symfony\Component\Messenger\Exception\TransportException;
+use Symfony\Component\Messenger\Transport\InMemory\InMemoryTransport;
+use Symfony\Component\Messenger\Transport\Receiver\MessageCountAwareInterface;
+use Symfony\Component\Messenger\Transport\TransportInterface;
+use Symfony\Component\Messenger\Worker;
 
 final class PurchaseApiTest extends WebTestCase
 {
@@ -27,6 +34,8 @@ final class PurchaseApiTest extends WebTestCase
     public function testSessionCredentialsAndOriginBoundaries(): void
     {
         $this->browser->request('GET', '/api/dashboard/session');
+        self::assertResponseStatusCodeSame(401);
+        $this->browser->request('GET', '/api/dashboard/queue');
         self::assertResponseStatusCodeSame(401);
         self::assertSame(401, $this->post('/api/purchases/search'));
         self::assertSame(401, $this->post('/api/purchases/summary', server: $this->authorization()));
@@ -151,35 +160,101 @@ final class PurchaseApiTest extends WebTestCase
 
     public function testWebhookAuthenticatesRawBytesAndOnlyRegistersAcceptedStatusesOnce(): void
     {
-        $order = [
-            'id' => 123,
-            'status' => 'pending',
-            'currency' => 'BRL',
-            'date_created_gmt' => '2026-12-10T05:30:00',
-            'total' => '6.00',
-            'discount_total' => '1.00',
-            'billing' => ['first_name' => 'Cliente', 'last_name' => 'Teste', 'email' => self::EMAIL],
-            'line_items' => [['name' => 'Caneca', 'quantity' => 3, 'subtotal' => '7.00']],
-            'meta_data' => [['key' => '_wc_other/arctron/cpf', 'value' => self::CPF]],
-        ];
-
+        $order = $this->order();
         self::assertSame(401, $this->post('/api/webhooks/woocommerce', $order, [
             'HTTP_X_WC_WEBHOOK_TOPIC' => 'order.updated',
             'HTTP_X_WC_WEBHOOK_SIGNATURE' => 'assinatura-incorreta',
         ]));
-        self::assertSame(204, $this->webhook($order));
-        self::assertSame(0, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+        self::assertCount(0, $this->purchaseTransport()->getSent());
+        self::assertSame(204, $this->webhook(['status' => 'pending'] + $order));
+        self::assertCount(0, $this->purchaseTransport()->getSent());
+        self::assertSame(422, $this->webhook(['billing' => []] + $order));
+        self::assertCount(0, $this->purchaseTransport()->getSent());
 
-        $order['status'] = 'processing';
-        self::assertSame(204, $this->webhook($order));
+        self::assertSame(202, $this->webhook($order));
+        self::assertSame(0, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+        $transport = $this->purchaseTransport();
+        self::assertCount(1, $transport->getSent());
+        $envelope = $transport->getSent()[0];
+        self::assertInstanceOf(WooCommercePurchaseMessage::class, $envelope->getMessage());
+        $encoded = json_encode(self::getContainer()->get('messenger.transport.symfony_serializer')->encode($envelope), JSON_THROW_ON_ERROR);
+        foreach ([self::CPF, '52998224725', self::EMAIL, $order['customer_note']] as $personalData) {
+            self::assertStringNotContainsString($personalData, $encoded);
+        }
+        $this->consumePurchases();
+        self::assertCount(1, $transport->getAcknowledged());
+
         $order['status'] = 'completed';
-        self::assertSame(204, $this->webhook($order));
-        self::assertSame(204, $this->webhook($order));
+        self::assertSame(202, $this->webhook($order));
+        $this->consumePurchases();
 
         self::assertSame(1, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
         self::assertSame('woo:123', $this->database->fetchOne('SELECT reference FROM purchases'));
+        self::assertSame($order['customer_note'], $this->database->fetchOne('SELECT notes FROM purchases'));
         self::assertSame(700, (int) $this->database->fetchOne('SELECT subtotal_cents FROM purchase_items'));
         self::assertSame(233, (int) $this->database->fetchOne('SELECT unit_price_cents FROM purchase_items'));
+    }
+
+    public function testInvalidSealedPurchaseMovesToFailureTransport(): void
+    {
+        self::assertSame(202, $this->webhook($this->order()));
+        $transport = $this->purchaseTransport();
+        $original = $transport->getSent()[0];
+        $bytes = base64_decode($original->getMessage()->sealedPurchase, true);
+        $bytes[0] = $bytes[0] ^ "\x01";
+        $transport->reset();
+        $tampered = new WooCommercePurchaseMessage(base64_encode($bytes), $original->getMessage()->deliveryId);
+        self::getContainer()->get('messenger.default_bus')->dispatch($tampered);
+
+        $this->consumePurchases();
+
+        self::assertSame(0, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+        self::assertCount(0, $transport->getAcknowledged());
+        self::assertCount(1, $transport->getRejected());
+        $failed = self::getContainer()->get('messenger.transport.failed_purchase_events')->getSent();
+        self::assertCount(1, $failed);
+        self::assertSame($tampered->sealedPurchase, $failed[0]->getMessage()->sealedPurchase);
+    }
+
+    public function testWebhookRespondsServiceUnavailableWhenPublicationFails(): void
+    {
+        $broker = $this->createMock(TransportInterface::class);
+        $broker->expects(self::once())->method('send')->willThrowException(new TransportException('mensagem-interna-do-broker'));
+        self::getContainer()->set('messenger.transport.purchase_events', $broker);
+
+        self::assertSame(503, $this->webhook($this->order()));
+        self::assertResponseHeaderSame('Retry-After', '5');
+        self::assertStringNotContainsString('mensagem-interna-do-broker', $this->browser->getResponse()->getContent());
+        self::assertSame(0, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+    }
+
+    public function testDashboardQueueReportsReadyCountsOrUnavailability(): void
+    {
+        $this->browser->disableReboot();
+        $purchases = $this->createMockForIntersectionOfInterfaces([TransportInterface::class, MessageCountAwareInterface::class]);
+        $brokerAvailable = true;
+        $purchases->expects(self::exactly(2))->method('getMessageCount')->willReturnCallback(static function () use (&$brokerAvailable): int {
+            if (!$brokerAvailable) {
+                throw new TransportException();
+            }
+
+            return 2;
+        });
+        $failures = $this->createMockForIntersectionOfInterfaces([TransportInterface::class, MessageCountAwareInterface::class]);
+        $failures->expects(self::once())->method('getMessageCount')->willReturn(1);
+        self::getContainer()->set('messenger.transport.purchase_events', $purchases);
+        self::getContainer()->set('messenger.transport.failed_purchase_events', $failures);
+        $this->login();
+
+        $this->browser->request('GET', '/api/dashboard/queue');
+        self::assertResponseIsSuccessful();
+        self::assertSame(['status' => 'online', 'pending' => 2, 'failed' => 1], $this->response());
+        self::assertTrue($this->browser->getResponse()->headers->hasCacheControlDirective('no-store'));
+
+        $brokerAvailable = false;
+        $this->browser->request('GET', '/api/dashboard/queue');
+        self::assertResponseIsSuccessful();
+        self::assertSame(['status' => 'offline', 'pending' => null, 'failed' => null], $this->response());
     }
 
     public function testInvalidJsonAndInvalidFieldsHaveStructuredErrors(): void
@@ -272,6 +347,43 @@ final class PurchaseApiTest extends WebTestCase
             'HTTP_X_WC_WEBHOOK_TOPIC' => 'order.updated',
             'HTTP_X_WC_WEBHOOK_SIGNATURE' => base64_encode(hash_hmac('sha256', $body, $_SERVER['WOOCOMMERCE_WEBHOOK_SECRET'], true)),
         ]);
+    }
+
+    private function order(): array
+    {
+        return [
+            'id' => 123,
+            'status' => 'processing',
+            'currency' => 'BRL',
+            'date_created_gmt' => '2026-12-10T05:30:00',
+            'total' => '6.00',
+            'discount_total' => '1.00',
+            'billing' => ['first_name' => 'Cliente', 'last_name' => 'Teste', 'email' => self::EMAIL],
+            'line_items' => [['name' => 'Caneca', 'quantity' => 3, 'subtotal' => '7.00']],
+            'meta_data' => [['key' => '_wc_other/arctron/cpf', 'value' => self::CPF]],
+            'customer_note' => 'Observação sintética do pedido.',
+        ];
+    }
+
+    private function purchaseTransport(): InMemoryTransport
+    {
+        return self::getContainer()->get('messenger.transport.purchase_events');
+    }
+
+    private function consumePurchases(): void
+    {
+        $container = self::getContainer();
+        $dispatcher = clone $container->get('event_dispatcher');
+        // Preserve the in-memory transport for assertions after the worker stops.
+        $dispatcher->removeSubscriber($container->get('messenger.listener.reset_services'));
+        $dispatcher->addListener(WorkerRunningEvent::class, static function (WorkerRunningEvent $event): void {
+            if ($event->isWorkerIdle()) {
+                $event->getWorker()->stop();
+            }
+        });
+
+        $worker = new Worker(['purchase_events' => $this->purchaseTransport()], $container->get('messenger.default_bus'), $dispatcher);
+        $worker->run(['time_limit' => 1]);
     }
 
     private function login(): void

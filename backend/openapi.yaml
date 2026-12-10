@@ -26,6 +26,31 @@ paths:
         '204': {description: Sessão de leitura ativa}
         '401': {$ref: '#/components/responses/Error'}
         '403': {$ref: '#/components/responses/Error'}
+  /api/dashboard/queue:
+    get:
+      operationId: getPurchaseQueueStatus
+      security: [{DashboardSession: []}]
+      responses:
+        '200':
+          description: Conexão com o RabbitMQ e contagens de mensagens prontas. Não mede a atividade do worker.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [status, pending, failed]
+                    properties:
+                      status: {type: string, const: online}
+                      pending: {type: integer, minimum: 0}
+                      failed: {type: integer, minimum: 0}
+                  - type: object
+                    required: [status, pending, failed]
+                    properties:
+                      status: {type: string, const: offline}
+                      pending: {type: 'null'}
+                      failed: {type: 'null'}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
   /api/dashboard/login:
     post:
       operationId: login
@@ -142,10 +167,21 @@ paths:
               required: [id, status]
               additionalProperties: true
       responses:
-        '204': {description: 'Evento processado, já registrado ou ignorado pelo status do pedido'}
+        '202': {description: Pedido aceito na fila para processamento assíncrono}
+        '204': {description: Evento ignorado pelo status do pedido}
         '400': {$ref: '#/components/responses/Error'}
         '401': {$ref: '#/components/responses/Error'}
+        '413': {$ref: '#/components/responses/Error'}
+        '415': {$ref: '#/components/responses/Error'}
         '422': {$ref: '#/components/responses/Error'}
+        '503':
+          description: A publicação no RabbitMQ não foi confirmada
+          headers:
+            Retry-After:
+              schema: {type: integer, minimum: 1}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
 components:
   securitySchemes:
     DashboardSession:

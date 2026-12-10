@@ -1,6 +1,6 @@
 # Arctron
 
-Dashboard de compras com Symfony, PostgreSQL e Next.js. A API REST e o webhook do WooCommerce registram compras pelo mesmo fluxo. O dashboard permite consultar transações e comparar valores por cliente e produto.
+Dashboard de compras com Symfony, PostgreSQL e Next.js. O RabbitMQ recebe pedidos do WooCommerce para processamento assíncrono. A API REST e o worker usam o mesmo fluxo de registro. O dashboard permite consultar transações e comparar valores por cliente e produto.
 
 ## Executar localmente
 
@@ -10,7 +10,7 @@ Os requisitos de desenvolvimento são Docker Engine, Docker Compose v2, Bash e O
 ./bin/setup
 ```
 
-O comando aguarda os healthchecks, aplica as migrations e provisiona uma loja de teste. A segunda execução preserva os pedidos e os dados publicados pela primeira. Use `./bin/setup --core-only` para subir apenas o dashboard, a API e o PostgreSQL.
+O comando aguarda os healthchecks, aplica as migrations, prepara as filas, inicia o worker e provisiona uma loja de teste. A segunda execução preserva pedidos, compras e mensagens pendentes. Use `./bin/setup --core-only` para iniciar o painel, a API, o banco e a fila sem provisionar o WooCommerce.
 
 | Serviço | Endereço |
 | --- | --- |
@@ -19,7 +19,7 @@ O comando aguarda os healthchecks, aplica as migrations e provisiona uma loja de
 | Loja WooCommerce | [http://127.0.0.1:8181](http://127.0.0.1:8181) |
 | Administração da loja | [http://127.0.0.1:8181/wp-admin/](http://127.0.0.1:8181/wp-admin/) |
 
-O setup gera as credenciais em `.local/compose.vars`. Use `DASHBOARD_USER` e `DASHBOARD_PASSWORD` no painel. O administrador da loja usa `SHOP_ADMIN_USER` e `SHOP_ADMIN_PASSWORD`. A API de escrita usa `PURCHASE_WRITE_TOKEN`. O arquivo é privado e ignorado pelo Git.
+O setup gera as credenciais em `.local/compose.vars`. Use `DASHBOARD_USER` e `DASHBOARD_PASSWORD` no painel. O administrador da loja usa `SHOP_ADMIN_USER` e `SHOP_ADMIN_PASSWORD`. A API de escrita usa `PURCHASE_WRITE_TOKEN`. A conexão do RabbitMQ fica em `.local/rabbitmq.vars`. Ambos os arquivos são privados e ignorados pelo Git.
 
 Para ver o estado ou parar o ambiente sem remover os volumes:
 
@@ -35,11 +35,30 @@ docker compose --env-file .local/compose.vars --profile commerce stop
 3. Anote o número do pedido. Abra o dashboard e busque a referência `woo:<número>`. O valor esperado é R$ 13,50, com R$ 1,50 de desconto e R$ 15,00 em produtos. A entrega é assíncrona.
 4. No administrador da loja, mude o pedido de `Processing` para `Completed`. Consulte a referência novamente. A listagem e os indicadores devem continuar contabilizando uma compra.
 
-O Action Scheduler envia o pedido ao endereço interno do serviço `api`. Se a entrega atrasar, confira a fila do WooCommerce e os eventos do receptor.
+### Acompanhar a fila de pedidos
+
+O Action Scheduler envia a atualização à API. Depois de validar o HMAC e o pedido, o receptor publica no RabbitMQ e retorna `202` após a confirmação do broker. O `purchase-worker` consome `purchase_events` e confirma a mensagem depois do registro transacional. A referência `woo:<id>` continua única mesmo quando a mensagem é entregue mais de uma vez.
+
+Para demonstrar o processamento assíncrono, pare o worker, faça um pedido fictício na loja e aguarde a entrega do webhook. Clique em **Atualizar** na visão geral para ver a mensagem aguardando. Ao iniciar o worker, o pedido aparece em Transações e a contagem de pendentes volta a zero.
 
 ```bash
-docker compose --env-file .local/compose.vars --profile commerce logs --tail=30 shop-worker api
+compose=(docker compose --env-file .local/compose.vars --profile commerce)
+"${compose[@]}" stop purchase-worker
+"${compose[@]}" exec -T rabbitmq gosu rabbitmq rabbitmqctl -q list_queues name messages_ready messages_unacknowledged
+"${compose[@]}" start purchase-worker
+"${compose[@]}" logs --tail=30 shop-worker api purchase-worker
 ```
+
+O painel mostra as mensagens prontas para entrega e as mensagens na fila de falhas. Mensagens em processamento ou aguardando o atraso de uma retentativa ficam fora dessas contagens. Se o worker encontrar uma falha transitória em um pedido aceito, o Messenger faz até três novas tentativas com atraso crescente. Esgotadas as tentativas, a mensagem fica em `failed_purchase_events` para inspeção operacional. [Symfony Messenger 7.4](https://symfony.com/doc/7.4/messenger.html) · [Confirmações do RabbitMQ](https://www.rabbitmq.com/docs/confirms)
+
+Depois de corrigir uma falha do worker, processe uma mensagem da fila de falhas com o comando abaixo. Confira o resultado antes de repetir a operação.
+
+```bash
+"${compose[@]}" exec -T purchase-worker php bin/console messenger:consume \
+  failed_purchase_events --limit=1 --time-limit=5 --no-interaction
+```
+
+Quando a publicação falha, o receptor responde `503` e o WooCommerce contabiliza a falha de entrega. Depois de restabelecer a conexão, verifique se o webhook do Arctron está ativo e envie uma nova atualização do pedido, por exemplo ao concluir um pedido em processamento. [Código de entrega de webhooks do WooCommerce](https://github.com/woocommerce/woocommerce/blob/trunk/plugins/woocommerce/includes/class-wc-webhook.php)
 
 ## API REST
 
@@ -50,12 +69,13 @@ O [contrato OpenAPI](backend/openapi.yaml) descreve os corpos, as respostas e as
 | `GET /api/health` | Local e público | Conexão com o PostgreSQL |
 | `POST /api/dashboard/login` | Origem do dashboard | Inicia a sessão do operador |
 | `GET /api/dashboard/session` | Sessão de leitura | Confirma a sessão do operador |
+| `GET /api/dashboard/queue` | Sessão de leitura | Conexão com o RabbitMQ e contagens da fila de pedidos |
 | `POST /api/dashboard/logout` | Sessão e origem do dashboard | Encerra a sessão |
 | `POST /api/purchases` | Bearer de escrita | Registra uma compra e devolve seu ID |
 | `POST /api/purchases/search` | Sessão de leitura | Listagem paginada com filtros combináveis |
 | `POST /api/purchases/summary` | Sessão de leitura | Quantidade, totais e médias filtrados |
 | `POST /api/purchases/breakdown` | Sessão de leitura | Relatório filtrado por `groupBy: customer` ou `groupBy: product` |
-| `POST /api/webhooks/woocommerce` | Assinatura do WooCommerce | Importa atualizações de pedidos |
+| `POST /api/webhooks/woocommerce` | Assinatura do WooCommerce | Aceita pedidos elegíveis para processamento assíncrono |
 
 Exemplo de registro com dados de teste.
 
@@ -127,4 +147,6 @@ O operador consulta compras com uma sessão Symfony. O token de escrita e o segr
 
 A base analítica mantém um HMAC separado do CPF para identificar o cliente e permitir busca exata. Os pedidos no WooCommerce mantêm o CPF em seu campo de checkout. O HMAC continua sendo dado pessoal e a troca de sua chave requer reindexação a partir de dados autorizados. A listagem omite CPF e e-mail. As credenciais, os corpos das requisições e os valores de filtros ficam fora dos logs da API. As respostas da API com dados usam `Cache-Control: no-store`.
 
-A demonstração é local e usa dados sintéticos. Antes de usar dados reais, o controlador precisa documentar a finalidade, a base legal, o prazo de retenção para a loja, o banco e os backups, o atendimento aos titulares e a resposta a incidentes. Uma implantação fora do ambiente local usa HTTPS e gestão de segredos apropriada. [LGPD](https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709compilado.htm) · [Guia de segurança da ANPD](https://www.gov.br/anpd/pt-br/assuntos/noticias/anpd-publica-guia-de-seguranca-para-agentes-de-tratamento-de-pequeno-porte)
+O RabbitMQ fica em rede privada, sem portas publicadas. Os dados do pedido são cifrados pelo Symfony antes de entrar no broker. A API e o worker precisam compartilhar o mesmo `APP_SECRET` enquanto houver mensagens produzidas com essa chave.
+
+A demonstração é local e usa dados sintéticos. Antes de usar dados reais, o controlador precisa documentar a finalidade, a base legal, o prazo de retenção para a loja, o banco, as filas e os backups, o atendimento aos titulares e a resposta a incidentes. Uma implantação fora do ambiente local usa HTTPS e gestão de segredos apropriada. [LGPD](https://www.planalto.gov.br/ccivil_03/_ato2015-2018/2018/lei/l13709compilado.htm) · [Guia de segurança da ANPD](https://www.gov.br/anpd/pt-br/assuntos/noticias/anpd-publica-guia-de-seguranca-para-agentes-de-tratamento-de-pequeno-porte)

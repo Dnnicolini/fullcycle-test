@@ -1,0 +1,41 @@
+framework:
+    messenger:
+        serializer:
+            default_serializer: messenger.transport.symfony_serializer
+        failure_transport: failed_purchase_events
+        transports:
+            purchase_events:
+                dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
+                options:
+                    connect_timeout: 2
+                    read_timeout: 3
+                    write_timeout: 3
+                    confirm_timeout: 3
+                    exchange:
+                        name: purchase_events
+                    queues:
+                        purchase_events: ~
+                retry_strategy:
+                    max_retries: 3
+                    delay: 1000
+                    multiplier: 2
+            failed_purchase_events:
+                dsn: '%env(MESSENGER_TRANSPORT_DSN)%'
+                options:
+                    connect_timeout: 2
+                    read_timeout: 3
+                    write_timeout: 3
+                    confirm_timeout: 3
+                    exchange:
+                        name: failed_purchase_events
+                    queues:
+                        failed_purchase_events: ~
+        routing:
+            App\Integration\WooCommerce\WooCommercePurchaseMessage: purchase_events
+
+when@test:
+    framework:
+        messenger:
+            transports:
+                purchase_events: 'in-memory://?serialize=true'
+                failed_purchase_events: 'in-memory://?serialize=true'

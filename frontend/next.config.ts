@@ -5,6 +5,7 @@ const proxiedRoutes = [
   "/api/dashboard/login",
   "/api/dashboard/logout",
   "/api/dashboard/session",
+  "/api/dashboard/queue",
   "/api/purchases/search",
   "/api/purchases/summary",
   "/api/purchases/breakdown",

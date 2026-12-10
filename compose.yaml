@@ -16,18 +16,37 @@ services:
       timeout: 3s
       retries: 20
 
+  rabbitmq:
+    image: rabbitmq:4.4
+    hostname: rabbitmq
+    restart: unless-stopped
+    env_file: .local/rabbitmq.vars
+    networks: [purchase-messaging]
+    volumes:
+      - purchase-queue-data:/var/lib/rabbitmq
+    healthcheck:
+      test: [CMD, gosu, rabbitmq, rabbitmq-diagnostics, -q, check_port_listener, '5672']
+      interval: 5s
+      timeout: 5s
+      retries: 20
+      start_period: 15s
+
   api:
+    image: arctron-api:local
     build: ./backend
+    env_file: .local/rabbitmq.vars
+    networks: [default, purchase-messaging]
     environment:
-      APP_ENV: prod
-      APP_DEBUG: '0'
-      APP_SECRET: ${APP_SECRET:?Execute ./bin/setup}
-      DATABASE_URL: postgresql://arctron:${POSTGRES_PASSWORD:?Execute ./bin/setup}@db:5432/arctron?serverVersion=16&charset=utf8
+      <<: &purchase-environment
+        APP_ENV: prod
+        APP_DEBUG: '0'
+        APP_SECRET: ${APP_SECRET:?Execute ./bin/setup}
+        DATABASE_URL: postgresql://arctron:${POSTGRES_PASSWORD:?Execute ./bin/setup}@db:5432/arctron?serverVersion=16&charset=utf8
+        CPF_LOOKUP_KEY: ${CPF_LOOKUP_KEY:?Execute ./bin/setup}
       DASHBOARD_ORIGIN: http://127.0.0.1:3100
       DASHBOARD_USER: ${DASHBOARD_USER:?Execute ./bin/setup}
       DASHBOARD_PASSWORD_HASH: ${DASHBOARD_PASSWORD_HASH:?Execute ./bin/setup}
       PURCHASE_WRITE_TOKEN: ${PURCHASE_WRITE_TOKEN:?Execute ./bin/setup}
-      CPF_LOOKUP_KEY: ${CPF_LOOKUP_KEY:?Execute ./bin/setup}
       WOOCOMMERCE_WEBHOOK_SECRET: ${WOOCOMMERCE_WEBHOOK_SECRET:?Execute ./bin/setup}
     ports:
       - 127.0.0.1:8180:80
@@ -39,6 +58,24 @@ services:
       interval: 3s
       timeout: 3s
       retries: 25
+
+  purchase-worker:
+    image: arctron-api:local
+    pull_policy: never
+    init: true
+    restart: unless-stopped
+    stop_signal: SIGTERM
+    stop_grace_period: 30s
+    user: www-data
+    command: [php, bin/console, messenger:consume, purchase_events, --no-interaction, --time-limit=3600, --memory-limit=128M]
+    env_file: .local/rabbitmq.vars
+    environment: *purchase-environment
+    networks: [default, purchase-messaging]
+    depends_on:
+      db:
+        condition: service_healthy
+      rabbitmq:
+        condition: service_healthy
 
   web:
     build: ./frontend
@@ -127,5 +164,10 @@ services:
 
 volumes:
   purchases-data:
+  purchase-queue-data:
   shop-data:
   shop-files:
+
+networks:
+  purchase-messaging:
+    internal: true

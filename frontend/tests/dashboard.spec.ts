@@ -3,6 +3,7 @@ import { readFile } from "node:fs/promises";
 import type {
   BreakdownRequest,
   BreakdownResult,
+  PurchaseQueueStatus,
   PurchaseSummary,
   SearchRequest,
   SearchResult,
@@ -39,7 +40,7 @@ function results(items: SearchResult["items"], page = 1, totalPages = 1): Search
 async function mockDashboard(page: Page, authenticated = () => true) {
   async function respond(
     route: Route,
-    json: PurchaseSummary | BreakdownResult | SearchResult,
+    json: PurchaseSummary | BreakdownResult | SearchResult | PurchaseQueueStatus,
   ) {
     await (authenticated()
       ? route.fulfill({ json })
@@ -51,6 +52,10 @@ async function mockDashboard(page: Page, authenticated = () => true) {
     return authenticated()
       ? route.fulfill({ status: 204 })
       : route.fulfill({ status: 401, json: { message: "Sessão inválida." } });
+  });
+  await page.route("**/api/dashboard/queue", (route) => {
+    expect(route.request().method()).toBe("GET");
+    return respond(route, { status: "online", pending: 0, failed: 0 });
   });
   await page.route("**/api/purchases/search", (route) => respond(route, results([purchase])));
   await page.route("**/api/purchases/summary", (route) => respond(route, summary));
@@ -231,6 +236,36 @@ test("mostra valores por intervalo e aplica os períodos ao resumo", async ({ pa
   await expect(page).toHaveURL(/\/$/);
 });
 
+test("mostra a fila WooCommerce e recupera a conexão sem recarregar o gráfico", async ({ page }) => {
+  await mockDashboard(page);
+  let connected = false;
+  let summaryRequests = 0;
+  await page.route("**/api/purchases/summary", (route) => {
+    summaryRequests++;
+    return route.fallback();
+  });
+  await page.route("**/api/dashboard/queue", (route) => route.fulfill({
+    json: (connected
+      ? { status: "online", pending: 3, failed: 1 }
+      : { status: "offline", pending: null, failed: null }) satisfies PurchaseQueueStatus,
+  }));
+
+  await page.goto("/");
+  const queue = page.getByRole("region", { name: "Fila de pedidos" });
+  await expect(queue.getByText("RabbitMQ indisponível")).toBeVisible();
+  await expect(page.getByRole("region", { name: "Evolução das compras" }).getByRole("table")).toBeAttached();
+  const previousSummaryRequests = summaryRequests;
+
+  connected = true;
+  await queue.getByRole("button", { name: "Tentar novamente" }).click();
+  await expect(queue.getByText("RabbitMQ acessível")).toBeVisible();
+  await expect(queue.getByText("Aguardando", { exact: true })).toBeVisible();
+  await expect(queue.getByText("3", { exact: true })).toBeVisible();
+  await expect(queue.getByText("Com falha", { exact: true })).toBeVisible();
+  await expect(queue.getByText("1", { exact: true })).toBeVisible();
+  expect(summaryRequests).toBe(previousSummaryRequests);
+});
+
 test("busca referência pelo atalho e abre a página de transações filtrada", async ({ page }) => {
   await mockDashboard(page);
   await page.goto("/");
@@ -253,6 +288,7 @@ test("separa as páginas e mantém a navegação acessível no mobile", async ({
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Visão geral", exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "Evolução das compras" })).toBeVisible();
+  await expect(page.getByRole("region", { name: "Fila de pedidos" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Transações recentes" })).toBeVisible();
   await expect(page.getByRole("table", { name: "Transações de compra" })).toHaveCount(0);
   await expect(page.getByRole("table", { name: "Totais por cliente" })).toHaveCount(0);
