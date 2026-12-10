@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  ArrowClockwiseIcon, CubeIcon, MagnifyingGlassIcon, ReceiptIcon,
+  ArrowClockwiseIcon, ChartBarIcon, CubeIcon, MagnifyingGlassIcon, ReceiptIcon,
   SignOutIcon, SquaresFourIcon, UsersIcon,
 } from "@phosphor-icons/react";
 import Link from "next/link";
@@ -17,6 +17,7 @@ const menu = [
   { href: "/transacoes", label: "Transações", icon: ReceiptIcon },
   { href: "/clientes", label: "Clientes", icon: UsersIcon },
   { href: "/produtos", label: "Produtos", icon: CubeIcon },
+  { href: "/relatorios", label: "Relatórios", icon: ChartBarIcon },
 ];
 
 type DashboardControls = {
@@ -129,10 +130,12 @@ export function DashboardShell({ children }: { children: ReactNode }) {
         <div className="dashboard-shell">
           <header className="dashboard-topbar">
             <DashboardSearch onSearch={searchReference} />
-            <button type="button" className="button button-outline refresh-button" onClick={refresh} aria-label="Atualizar">
-              <ArrowClockwiseIcon aria-hidden="true" />
-              <span>Atualizar</span>
-            </button>
+            {pathname !== "/relatorios" && (
+              <button type="button" className="button button-outline refresh-button" onClick={refresh} aria-label="Atualizar">
+                <ArrowClockwiseIcon aria-hidden="true" />
+                <span>Atualizar</span>
+              </button>
+            )}
           </header>
           <main className="dashboard-main" id="main-content" tabIndex={-1}>
             {signOutError && <p className="form-error" role="alert">{signOutError}</p>}

@@ -263,6 +263,10 @@ aside :focus-visible { outline-color: #b6beff; }
 .input-with-icon svg { position: absolute; inset: 11px auto auto 9px; color: var(--subtle); }
 .input-with-icon input { padding-left: 31px; }
 .filter-actions { display: flex; flex-wrap: wrap; gap: 8px; justify-content: flex-end; margin-top: 11px; }
+.report-form { width: 100%; max-width: 740px; padding: clamp(14px, 3vw, 22px); }
+.report-fields { display: grid; grid-template-columns: minmax(0, 1.2fr) repeat(2, minmax(0, 1fr)); gap: 12px; }
+.report-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; margin-top: 16px; }
+.report-form [role="status"], .report-form [role="alert"] { margin-top: 12px; }
 .form-error { font-weight: 600; color: var(--error); }
 .table-scroll { overflow-x: auto; }
 .purchases-panel .table-scroll { border-radius: var(--radius); }
@@ -309,7 +313,7 @@ tbody tr:hover { background: var(--surface-low); }
   .sidebar { z-index: 4; height: auto; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 8px; padding: 8px 10px; }
   .sidebar .brand { margin: 0 0 0 3px; font-size: 1.5rem; }
   .brand-mark { width: 20px; height: 20px; border-width: 3px; }
-  .sidebar-nav { grid-column: 1 / -1; grid-row: 2; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 3px; }
+  .sidebar-nav { grid-column: 1 / -1; grid-row: 2; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 3px; }
   .sidebar-link { flex-direction: column; justify-content: center; gap: 4px; min-height: 43px; padding: 4px 1px; text-align: center; font-size: .66rem; line-height: 1.2; }
   .sidebar-link svg { width: 16px; height: 16px; }
   .sidebar-footer { grid-column: 2; grid-row: 1; margin: 0; padding: 0; border: 0; }
@@ -344,6 +348,10 @@ tbody tr:hover { background: var(--surface-low); }
   .trend-selection { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px 0; }
   .trend-selection > div:first-child { grid-column: 1 / -1; }
   .trend-selection > div:nth-child(2) { padding-inline-start: 0; border: 0; }
+}
+
+@media (max-width: 540px) {
+  .report-fields { grid-template-columns: minmax(0, 1fr); }
 }
 
 @media (prefers-reduced-motion: reduce) {

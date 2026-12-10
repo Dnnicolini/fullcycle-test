@@ -1,4 +1,5 @@
 import { expect, test, type Page, type Route } from "@playwright/test";
+import { readFile } from "node:fs/promises";
 import type {
   BreakdownRequest,
   BreakdownResult,
@@ -78,7 +79,7 @@ test("pede login quando a sessão expira e permite sair do painel", async ({ pag
     return route.fulfill({ status: 204 });
   });
 
-  await page.goto("/transacoes");
+  await page.goto("/relatorios");
   await expect(page.getByRole("heading", { name: "Entrar no painel" })).toBeVisible();
   await page.getByLabel("Usuário").fill("operador");
   await page.getByLabel("Senha").fill("senha-ficticia");
@@ -279,3 +280,71 @@ test("separa as páginas e mantém a navegação acessível no mobile", async ({
   const widths = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
   expect(widths[0]).toBeLessThanOrEqual(widths[1]);
 });
+
+test("emite em PDF o relatório de transações com todas as páginas do período", async ({ page }) => {
+  await mockDashboard(page);
+  const requests: SearchRequest[] = [];
+  await page.route("**/api/purchases/search", (route) => {
+    const request: SearchRequest = route.request().postDataJSON();
+    if (request.pageSize !== 100) return route.fallback();
+    requests.push(request);
+    const pageNumber = request.page ?? 1;
+    const items = pageNumber === 1
+      ? Array.from({ length: 100 }, (_, index) => ({
+        ...purchase,
+        id: index + 1,
+        reference: `woo:${index + 1}`,
+      }))
+      : [{ ...secondPurchase, id: 101, reference: "woo:101" }];
+    return route.fulfill({
+      json: { items, pagination: { page: pageNumber, pageSize: 100, totalItems: 101, totalPages: 2 } },
+    });
+  });
+
+  await page.goto("/");
+  await page.getByRole("link", { name: "Relatórios", exact: true }).click();
+  await expect(page).toHaveURL(/\/relatorios$/);
+  await expect(page.getByRole("heading", { name: "Relatórios", exact: true })).toBeVisible();
+  await page.getByLabel("Tipo de relatório").selectOption({ label: "Transações" });
+  await page.getByLabel("Data inicial").fill("2026-12-01");
+  await page.getByLabel("Data final").fill("2026-12-10");
+
+  const downloadStarted = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Emitir PDF" }).click();
+  const download = await downloadStarted;
+  expect(download.suggestedFilename()).toMatch(/\.pdf$/i);
+  const data = await readFile(await download.path());
+  expect(data.subarray(0, 5).toString("ascii")).toBe("%PDF-");
+  expect(requests).toEqual([1, 2].map((pageNumber) => ({
+    dateFrom: "2026-12-01",
+    dateTo: "2026-12-10",
+    page: pageNumber,
+    pageSize: 100,
+  })));
+});
+
+for (const { label, groupBy } of [
+  { label: "Clientes", groupBy: "customer" },
+  { label: "Produtos", groupBy: "product" },
+] as const) {
+  test(`emite em PDF o relatório de ${label.toLocaleLowerCase("pt-BR")}`, async ({ page }) => {
+    await mockDashboard(page);
+    await page.goto("/relatorios");
+    await page.getByLabel("Tipo de relatório").selectOption({ label });
+    await page.getByLabel("Data inicial").fill("2026-12-01");
+    await page.getByLabel("Data final").fill("2026-12-10");
+
+    const breakdownStarted = page.waitForRequest("**/api/purchases/breakdown");
+    const downloadStarted = page.waitForEvent("download");
+    await page.getByRole("button", { name: "Emitir PDF" }).click();
+    const [request, download] = await Promise.all([breakdownStarted, downloadStarted]);
+    expect(request.postDataJSON()).toEqual({
+      dateFrom: "2026-12-01",
+      dateTo: "2026-12-10",
+      groupBy,
+      page: 1,
+      pageSize: 100,
+    });
+    expect((await readFile(await download.path())).subarray(0, 5).toString("ascii")).toBe("%PDF-");
+  });
+}

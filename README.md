@@ -84,6 +84,8 @@ A primeira requisição recebe `201`. Um reenvio válido da mesma referência re
 
 Os valores trafegam em centavos inteiros de BRL. O total de compras soma o valor final de cada compra. O total de produtos soma os subtotais brutos dos itens. As médias gerais dividem pelo número de compras. A média de um cliente usa suas próprias compras. A média de um produto divide o subtotal daquele produto pelo número de compras distintas em que ele aparece. Uma média sem compras é nula. Os dias dos filtros são inclusivos em `America/Porto_Velho`.
 
+No [emissor de relatórios](http://127.0.0.1:3100/relatorios), selecione Transações, Clientes ou Produtos, informe a data inicial e a final e clique em **Emitir PDF**. O navegador reúne os registros do período e baixa o arquivo. CPF e e-mail ficam fora da exportação.
+
 ## Organização
 
 - `backend/` concentra o contrato da API, a aplicação Symfony e os testes de integração. O fluxo de registro valida entradas comuns e usa `PurchaseWriter` para gravar a compra de forma atômica. As consultas calculam os relatórios no PostgreSQL.
