@@ -1,0 +1,317 @@
+<?php
+
+declare(strict_types=1);
+
+namespace App\Tests;
+
+use Doctrine\DBAL\Connection;
+use Symfony\Bundle\FrameworkBundle\KernelBrowser;
+use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
+
+final class PurchaseApiTest extends WebTestCase
+{
+    private const CPF = '529.982.247-25';
+    private const EMAIL = 'cliente-teste@example.test';
+
+    private KernelBrowser $browser;
+    private Connection $database;
+
+    protected function setUp(): void
+    {
+        $this->browser = self::createClient();
+        $this->database = self::getContainer()->get(Connection::class);
+        self::assertSame('arctron_test', $this->database->fetchOne('SELECT current_database()'));
+        $this->database->executeStatement('TRUNCATE purchase_items, purchases, customers, products RESTART IDENTITY');
+    }
+
+    public function testSessionCredentialsAndOriginBoundaries(): void
+    {
+        self::assertSame(401, $this->post('/api/purchases/search'));
+        self::assertSame(401, $this->post('/api/purchases/summary', server: $this->authorization()));
+        self::assertSame(403, $this->post('/api/dashboard/login', $this->credentials(), ['HTTP_ORIGIN' => 'https://example.test']));
+        self::assertSame(401, $this->post('/api/purchases/search'));
+
+        $this->login();
+        $cookies = $this->browser->getResponse()->headers->getCookies();
+        self::assertCount(1, $cookies);
+        // BrowserKit uses a mock session cookie; the native storage name comes from Symfony's options.
+        self::assertSame('arctron_session', self::getContainer()->getParameter('session.storage.options')['name']);
+        self::assertSame('/api', $cookies[0]->getPath());
+        self::assertTrue($cookies[0]->isHttpOnly());
+        self::assertSame('lax', $cookies[0]->getSameSite());
+        self::assertStringNotContainsString('domain=', strtolower((string) $cookies[0]));
+
+        self::assertSame(401, $this->post('/api/purchases', $this->payload('REST-001')));
+        self::assertSame(200, $this->post('/api/purchases/search'));
+        self::assertTrue($this->browser->getResponse()->headers->hasCacheControlDirective('no-store'));
+        self::assertSame(403, $this->post('/api/dashboard/logout', server: ['HTTP_ORIGIN' => 'https://example.test']));
+        self::assertSame(204, $this->post('/api/dashboard/logout', server: $this->origin()));
+        self::assertSame(401, $this->post('/api/purchases/search'));
+    }
+
+    public function testLoginAttemptsAreLimited(): void
+    {
+        $server = $this->origin() + ['REMOTE_ADDR' => '192.0.2.2'];
+        $credentials = ['username' => 'operador-limite', 'password' => 'senha-incorreta'];
+        for ($attempt = 0; $attempt < 5; ++$attempt) {
+            self::assertSame(401, $this->post('/api/dashboard/login', $credentials, $server));
+        }
+        self::assertSame(429, $this->post('/api/dashboard/login', $credentials, $server));
+    }
+
+    public function testDuplicateReturnsExistingIdAndRollsBackUnrelatedCustomer(): void
+    {
+        self::assertSame(201, $this->post('/api/purchases', $this->payload('REST-001'), $this->authorization()));
+        $first = $this->response();
+
+        $replay = $this->payload('REST-001');
+        $replay['customer']['cpf'] = '111.444.777-35';
+        $replay['totalCents'] = 1;
+
+        self::assertSame(200, $this->post('/api/purchases', $replay, $this->authorization()));
+        self::assertSame(['id' => $first['id'], 'reference' => 'REST-001', 'created' => false], $this->response());
+        self::assertSame(1, (int) $this->database->fetchOne('SELECT COUNT(*) FROM customers'));
+        self::assertSame(2200, (int) $this->database->fetchOne('SELECT total_cents FROM purchases'));
+        self::assertSame(2, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchase_items'));
+        self::assertSame(hash_hmac('sha256', '52998224725', $_SERVER['CPF_LOOKUP_KEY']), $this->database->fetchOne('SELECT cpf_lookup FROM customers'));
+    }
+
+    public function testCombinedFiltersAndStablePaginationDoNotExposeCpfOrEmail(): void
+    {
+        $this->createPurchase('REST-001');
+        $this->createPurchase('REST-002', ['purchasedAt' => '2026-12-10T04:00:00Z']);
+        $this->createPurchase('REST-003', ['purchasedAt' => '2026-12-11T04:00:00Z']);
+        $this->createPurchase('REST-004', ['purchasedAt' => '2026-12-10T03:59:59Z']);
+        $this->login();
+
+        $filters = [
+            'customerName' => 'cliente DEMO',
+            'customerEmail' => strtoupper(self::EMAIL),
+            'customerCpf' => self::CPF,
+            'dateFrom' => '2026-12-10',
+            'dateTo' => '2026-12-10',
+            'minTotalCents' => 2200,
+            'maxTotalCents' => 2200,
+            'pageSize' => 1,
+        ];
+        self::assertSame(200, $this->post('/api/purchases/search', $filters));
+        self::assertSame('REST-002', $this->response()['items'][0]['reference']);
+        self::assertSame(['page' => 1, 'pageSize' => 1, 'totalItems' => 2, 'totalPages' => 2], $this->response()['pagination']);
+        self::assertStringNotContainsString(self::CPF, $this->browser->getResponse()->getContent());
+        self::assertStringNotContainsString(self::EMAIL, $this->browser->getResponse()->getContent());
+
+        self::assertSame(200, $this->post('/api/purchases/search', $filters + ['page' => 2]));
+        self::assertSame('REST-001', $this->response()['items'][0]['reference']);
+        self::assertSame(200, $this->post('/api/purchases/search', ['reference' => 'REST-001']));
+        self::assertSame(1, $this->response()['pagination']['totalItems']);
+        self::assertSame(200, $this->post('/api/purchases/search', ['customerName' => '%']));
+        self::assertSame([], $this->response()['items']);
+    }
+
+    public function testSummaryAndBreakdownKeepPurchaseAndProductGrainsSeparate(): void
+    {
+        $this->createPurchase('REST-001');
+        $this->createPurchase('REST-002', [
+            'totalCents' => 2000,
+            'discountCents' => 0,
+            'items' => [
+                ['name' => 'Caneca', 'quantity' => 1, 'unitPriceCents' => 1000],
+                ['name' => 'caneca', 'quantity' => 1, 'unitPriceCents' => 1000],
+            ],
+        ]);
+        $this->login();
+
+        self::assertSame(200, $this->post('/api/purchases/summary'));
+        self::assertSame([
+            'purchaseCount' => 2,
+            'totalCents' => 4200,
+            'averageCents' => 2100,
+            'discountTotalCents' => 300,
+            'discountAverageCents' => 150,
+            'productTotalCents' => 4500,
+            'productAverageCents' => 2250,
+        ], $this->response());
+
+        self::assertSame(200, $this->post('/api/purchases/breakdown', ['groupBy' => 'product']));
+        self::assertSame([
+            ['id' => 2, 'name' => 'Caneca', 'purchaseCount' => 2, 'totalCents' => 4000, 'averageCents' => 2000],
+            ['id' => 1, 'name' => 'Adesivo', 'purchaseCount' => 1, 'totalCents' => 500, 'averageCents' => 500],
+        ], $this->response()['items']);
+
+        self::assertSame(200, $this->post('/api/purchases/breakdown', ['groupBy' => 'customer']));
+        self::assertSame(2100, $this->response()['items'][0]['averageCents']);
+        self::assertSame(200, $this->post('/api/purchases/summary', ['reference' => 'ausente']));
+        self::assertSame(0, $this->response()['purchaseCount']);
+        self::assertNull($this->response()['productAverageCents']);
+    }
+
+    public function testWebhookAuthenticatesRawBytesAndOnlyRegistersAcceptedStatusesOnce(): void
+    {
+        $order = [
+            'id' => 123,
+            'status' => 'pending',
+            'currency' => 'BRL',
+            'date_created_gmt' => '2026-12-10T05:30:00',
+            'total' => '6.00',
+            'discount_total' => '1.00',
+            'billing' => ['first_name' => 'Cliente', 'last_name' => 'Teste', 'email' => self::EMAIL],
+            'line_items' => [['name' => 'Caneca', 'quantity' => 3, 'subtotal' => '7.00']],
+            'meta_data' => [['key' => '_wc_other/arctron/cpf', 'value' => self::CPF]],
+        ];
+
+        self::assertSame(401, $this->post('/api/webhooks/woocommerce', $order, [
+            'HTTP_X_WC_WEBHOOK_TOPIC' => 'order.updated',
+            'HTTP_X_WC_WEBHOOK_SIGNATURE' => 'assinatura-incorreta',
+        ]));
+        self::assertSame(204, $this->webhook($order));
+        self::assertSame(0, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+
+        $order['status'] = 'processing';
+        self::assertSame(204, $this->webhook($order));
+        $order['status'] = 'completed';
+        self::assertSame(204, $this->webhook($order));
+        self::assertSame(204, $this->webhook($order));
+
+        self::assertSame(1, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+        self::assertSame('woo:123', $this->database->fetchOne('SELECT reference FROM purchases'));
+        self::assertSame(700, (int) $this->database->fetchOne('SELECT subtotal_cents FROM purchase_items'));
+        self::assertSame(233, (int) $this->database->fetchOne('SELECT unit_price_cents FROM purchase_items'));
+    }
+
+    public function testInvalidJsonAndInvalidFieldsHaveStructuredErrors(): void
+    {
+        self::assertSame(400, $this->rawPost('/api/purchases', '{', $this->authorization()));
+        self::assertSame(422, $this->post('/api/purchases', $this->payload('woo:7'), $this->authorization()));
+        self::assertArrayHasKey('reference', $this->response()['errors']);
+        $payload = $this->payload('REST-001');
+        $payload['customer']['cpf'] = '000.000.000-00';
+        self::assertSame(422, $this->post('/api/purchases', $payload, $this->authorization()));
+        self::assertArrayHasKey('customer.cpf', $this->response()['errors']);
+        self::assertStringNotContainsString('000.000.000-00', $this->browser->getResponse()->getContent());
+
+        $this->login();
+        self::assertSame(422, $this->post('/api/purchases/search', ['dateTo' => '2026-02-30']));
+        self::assertArrayHasKey('dateTo', $this->response()['errors']);
+        self::assertSame(422, $this->post('/api/purchases/search', ['dateFrom' => "2026-12-10\0"]));
+        self::assertSame(422, $this->post('/api/purchases/breakdown', ['groupBy' => 'invalid']));
+    }
+
+    public function testConcurrentRegistrationsOnlyCreateOnePurchase(): void
+    {
+        $first = $this->payload('RACE-001');
+        $second = $first;
+        $second['customer']['cpf'] = '111.444.777-35';
+        $workers = [];
+        $payloads = [];
+
+        try {
+            foreach ([$first, $second] as $payload) {
+                $process = proc_open([PHP_BINARY, __DIR__.'/register-purchase-worker.php'], [
+                    0 => ['pipe', 'r'],
+                    1 => ['pipe', 'w'],
+                    2 => ['pipe', 'w'],
+                ], $pipes);
+                self::assertIsResource($process);
+                $workers[] = [$process, $pipes];
+                stream_set_timeout($pipes[1], 10);
+                self::assertSame("ready\n", fgets($pipes[1]));
+                $payloads[] = $payload;
+            }
+
+            foreach ($workers as $index => [, $pipes]) {
+                fwrite($pipes[0], json_encode($payloads[$index], JSON_THROW_ON_ERROR)."\n");
+                fclose($pipes[0]);
+            }
+
+            $results = [];
+            foreach ($workers as [, $pipes]) {
+                $result = fgets($pipes[1]);
+                self::assertIsString($result);
+                $results[] = json_decode($result, true, flags: JSON_THROW_ON_ERROR);
+            }
+
+            self::assertSame($results[0]['id'], $results[1]['id']);
+            self::assertNotSame($results[0]['created'], $results[1]['created']);
+            self::assertSame(1, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+            self::assertSame(1, (int) $this->database->fetchOne('SELECT COUNT(*) FROM customers'));
+            self::assertSame(2, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchase_items'));
+        } finally {
+            foreach ($workers as [$process, $pipes]) {
+                foreach ($pipes as $pipe) {
+                    if (is_resource($pipe)) {
+                        fclose($pipe);
+                    }
+                }
+                proc_terminate($process);
+                proc_close($process);
+            }
+        }
+    }
+
+    private function post(string $path, array $payload = [], array $server = []): int
+    {
+        return $this->rawPost($path, json_encode((object) $payload, JSON_THROW_ON_ERROR), $server);
+    }
+
+    private function rawPost(string $path, string $body, array $server): int
+    {
+        $this->browser->request('POST', $path, server: $server + ['CONTENT_TYPE' => 'application/json'], content: $body);
+
+        return $this->browser->getResponse()->getStatusCode();
+    }
+
+    private function webhook(array $payload): int
+    {
+        $body = json_encode($payload, JSON_THROW_ON_ERROR);
+
+        return $this->rawPost('/api/webhooks/woocommerce', $body, [
+            'HTTP_X_WC_WEBHOOK_TOPIC' => 'order.updated',
+            'HTTP_X_WC_WEBHOOK_SIGNATURE' => base64_encode(hash_hmac('sha256', $body, $_SERVER['WOOCOMMERCE_WEBHOOK_SECRET'], true)),
+        ]);
+    }
+
+    private function login(): void
+    {
+        self::assertSame(204, $this->post('/api/dashboard/login', $this->credentials(), $this->origin()));
+    }
+
+    private function credentials(): array
+    {
+        return ['username' => $_SERVER['DASHBOARD_USER'], 'password' => 'senha-sintetica-para-phpunit'];
+    }
+
+    private function origin(): array
+    {
+        return ['HTTP_ORIGIN' => $_SERVER['DASHBOARD_ORIGIN']];
+    }
+
+    private function authorization(): array
+    {
+        return ['HTTP_AUTHORIZATION' => 'Bearer '.$_SERVER['PURCHASE_WRITE_TOKEN']];
+    }
+
+    private function response(): array
+    {
+        return json_decode($this->browser->getResponse()->getContent(), true, flags: JSON_THROW_ON_ERROR);
+    }
+
+    private function createPurchase(string $reference, array $overrides = []): void
+    {
+        self::assertSame(201, $this->post('/api/purchases', $overrides + $this->payload($reference), $this->authorization()));
+    }
+
+    private function payload(string $reference): array
+    {
+        return [
+            'reference' => $reference,
+            'purchasedAt' => '2026-12-10T04:00:00Z',
+            'totalCents' => 2200,
+            'discountCents' => 300,
+            'customer' => ['name' => 'Cliente Demo', 'email' => self::EMAIL, 'cpf' => self::CPF],
+            'items' => [
+                ['name' => 'Caneca', 'quantity' => 2, 'unitPriceCents' => 1000],
+                ['name' => 'Adesivo', 'quantity' => 1, 'unitPriceCents' => 500],
+            ],
+        ];
+    }
+}

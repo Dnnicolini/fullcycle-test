@@ -1,0 +1,17 @@
+framework:
+    secret: '%env(APP_SECRET)%'
+    session:
+        name: arctron_session
+        cookie_path: /api
+        cookie_secure: auto
+        cookie_httponly: true
+        cookie_samesite: lax
+        save_path: '%kernel.cache_dir%/sessions'
+    http_method_override: false
+    handle_all_throwables: true
+
+when@test:
+    framework:
+        test: true
+        session:
+            storage_factory_id: session.storage.factory.mock_file

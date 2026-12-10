@@ -1,0 +1,10 @@
+doctrine:
+    dbal:
+        url: '%env(DATABASE_URL)%'
+        server_version: '16'
+        logging: false
+        profiling: false
+
+doctrine_migrations:
+    migrations_paths:
+        DoctrineMigrations: '%kernel.project_dir%/migrations'

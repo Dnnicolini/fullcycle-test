@@ -1,0 +1,14 @@
+.local/
+.env
+.env.*
+/frontend/node_modules/
+/frontend/.next/
+/frontend/AGENTS.md
+/frontend/next-env.d.ts
+/frontend/*.tsbuildinfo
+/frontend/test-results/
+/frontend/playwright-report/
+/backend/vendor/
+/backend/var/
+/backend/.phpunit.cache/
+.DS_Store

@@ -1,0 +1,31 @@
+services:
+    _defaults:
+        autowire: true
+        autoconfigure: true
+
+    App\Controller\:
+        resource: '../src/Controller/'
+
+    App\Http\ApiEvents:
+        arguments:
+            $dashboardOrigin: '%env(DASHBOARD_ORIGIN)%'
+
+    App\Http\ApiSecurityFailure: ~
+
+    App\Purchases\Application\RegisterPurchase: ~
+    App\Purchases\Application\PurchaseWriter: '@App\Purchases\Infrastructure\DbalPurchaseWriter'
+    App\Purchases\Infrastructure\DbalPurchaseWriter: ~
+    App\Purchases\Infrastructure\DbalPurchaseQueries: ~
+    App\Purchases\Infrastructure\CpfLookup:
+        arguments:
+            $key: '%env(CPF_LOOKUP_KEY)%'
+
+    App\Integration\WooCommerce\WooCommerceOrderMapper: ~
+
+    App\Controller\PurchaseWriteController:
+        arguments:
+            $writeToken: '%env(PURCHASE_WRITE_TOKEN)%'
+
+    App\Controller\WooCommerceWebhookController:
+        arguments:
+            $webhookSecret: '%env(WOOCOMMERCE_WEBHOOK_SECRET)%'

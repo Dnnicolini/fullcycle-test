@@ -1,0 +1,294 @@
+openapi: 3.1.0
+info:
+  title: Arctron API
+  version: 1.0.0
+  description: Registro e consulta de compras em BRL. Valores monetários são inteiros em centavos. Envie corpos JSON de até 1 MiB.
+paths:
+  /api/health:
+    get:
+      operationId: health
+      responses:
+        '200':
+          description: Conexão com o banco disponível
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [status]
+                properties:
+                  status: {type: string, const: ok}
+        '503': {description: Banco indisponível}
+  /api/dashboard/login:
+    post:
+      operationId: login
+      description: Requer a origem exata do dashboard e inicia a sessão por cookie.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username: {type: string}
+                password: {type: string, format: password}
+      responses:
+        '204': {description: Sessão iniciada}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+        '429': {$ref: '#/components/responses/Error'}
+  /api/dashboard/logout:
+    post:
+      operationId: logout
+      security: [{DashboardSession: []}]
+      responses:
+        '204': {description: Sessão encerrada}
+        '401': {$ref: '#/components/responses/Error'}
+        '403': {$ref: '#/components/responses/Error'}
+  /api/purchases:
+    post:
+      operationId: registerPurchase
+      security: [{PurchaseWriter: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PurchaseInput'}
+      responses:
+        '200':
+          description: A referência já foi registrada
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RegistrationResult'}
+        '201':
+          description: Compra registrada
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RegistrationResult'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+  /api/purchases/search:
+    post:
+      operationId: searchPurchases
+      security: [{DashboardSession: []}]
+      requestBody:
+        $ref: '#/components/requestBodies/PurchaseFilters'
+      responses:
+        '200':
+          description: Compras da página, ordenadas da mais recente para a mais antiga
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PurchasePage'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+  /api/purchases/summary:
+    post:
+      operationId: summarizePurchases
+      security: [{DashboardSession: []}]
+      requestBody:
+        $ref: '#/components/requestBodies/PurchaseFilters'
+      responses:
+        '200':
+          description: Indicadores globais das compras que atendem aos filtros
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PurchaseSummary'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+  /api/purchases/breakdown:
+    post:
+      operationId: breakDownPurchases
+      security: [{DashboardSession: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/BreakdownInput'}
+      responses:
+        '200':
+          description: Visão agrupada e paginada das compras filtradas
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/BreakdownPage'}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+  /api/webhooks/woocommerce:
+    post:
+      operationId: receiveWooCommerceOrder
+      security: [{WooCommerceSignature: []}]
+      parameters:
+        - name: X-WC-Webhook-Topic
+          in: header
+          required: true
+          schema: {type: string, const: order.updated}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [id, status]
+              additionalProperties: true
+      responses:
+        '204': {description: Evento processado, já registrado ou ignorado pelo status do pedido}
+        '400': {$ref: '#/components/responses/Error'}
+        '401': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/Error'}
+components:
+  securitySchemes:
+    DashboardSession:
+      type: apiKey
+      in: cookie
+      name: arctron_session
+    PurchaseWriter:
+      type: http
+      scheme: bearer
+    WooCommerceSignature:
+      type: apiKey
+      in: header
+      name: X-WC-Webhook-Signature
+      description: HMAC-SHA256 dos bytes exatos do corpo, em Base64.
+  requestBodies:
+    PurchaseFilters:
+      required: true
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/PurchaseFilters'}
+  responses:
+    Error:
+      description: A requisição não pôde ser processada
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+  schemas:
+    ApiError:
+      type: object
+      required: [message]
+      properties:
+        message: {type: string}
+        errors:
+          type: object
+          additionalProperties: {type: string}
+    MoneyCents:
+      type: integer
+      minimum: 0
+    InputMoneyCents:
+      type: integer
+      minimum: 0
+      maximum: 1000000000
+    AverageCents:
+      type: [integer, 'null']
+      minimum: 0
+    PurchaseInput:
+      type: object
+      required: [reference, purchasedAt, totalCents, discountCents, customer, items]
+      properties:
+        reference: {type: string, minLength: 1, maxLength: 120, description: 'Referência única. Prefixo woo: reservado ao webhook.'}
+        purchasedAt: {type: string, format: date-time}
+        totalCents: {$ref: '#/components/schemas/InputMoneyCents'}
+        discountCents: {$ref: '#/components/schemas/InputMoneyCents'}
+        customer:
+          type: object
+          required: [name, email, cpf]
+          properties:
+            name: {type: string, minLength: 1, maxLength: 200}
+            email: {type: string, format: email, maxLength: 254}
+            cpf: {type: string, description: CPF com ou sem pontuação}
+        items:
+          type: array
+          minItems: 1
+          maxItems: 100
+          items:
+            type: object
+            required: [name, quantity, unitPriceCents]
+            properties:
+              name: {type: string, minLength: 1, maxLength: 200}
+              quantity: {type: integer, minimum: 1, maximum: 100000}
+              unitPriceCents: {$ref: '#/components/schemas/InputMoneyCents'}
+        notes: {type: [string, 'null'], maxLength: 2000}
+    RegistrationResult:
+      type: object
+      required: [id, reference, created]
+      properties:
+        id: {type: integer, minimum: 1}
+        reference: {type: string}
+        created: {type: boolean}
+    PurchaseFilters:
+      type: object
+      properties:
+        reference: {type: string}
+        customerName: {type: string, description: Trecho do nome, sem distinção de caixa}
+        customerEmail: {type: string, format: email}
+        customerCpf: {type: string}
+        dateFrom: {type: string, format: date, description: Dia inicial inclusivo em America/Porto_Velho}
+        dateTo: {type: string, format: date, description: Dia final inclusivo em America/Porto_Velho}
+        minTotalCents: {$ref: '#/components/schemas/InputMoneyCents'}
+        maxTotalCents: {$ref: '#/components/schemas/InputMoneyCents'}
+        page: {type: integer, minimum: 1, maximum: 1000000, default: 1}
+        pageSize: {type: integer, minimum: 1, maximum: 100, default: 20}
+    BreakdownInput:
+      allOf:
+        - $ref: '#/components/schemas/PurchaseFilters'
+        - type: object
+          required: [groupBy]
+          properties:
+            groupBy: {type: string, enum: [customer, product]}
+    Pagination:
+      type: object
+      required: [page, pageSize, totalItems, totalPages]
+      properties:
+        page: {type: integer, minimum: 1}
+        pageSize: {type: integer, minimum: 1}
+        totalItems: {type: integer, minimum: 0}
+        totalPages: {type: integer, minimum: 0}
+    PurchaseRow:
+      type: object
+      required: [id, reference, purchasedAt, totalCents, discountCents, customerName, itemCount]
+      properties:
+        id: {type: integer, minimum: 1}
+        reference: {type: string}
+        purchasedAt: {type: string, format: date-time}
+        totalCents: {$ref: '#/components/schemas/MoneyCents'}
+        discountCents: {$ref: '#/components/schemas/MoneyCents'}
+        customerName: {type: string}
+        itemCount: {type: integer, minimum: 0}
+    PurchasePage:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/PurchaseRow'}
+        pagination: {$ref: '#/components/schemas/Pagination'}
+    PurchaseSummary:
+      type: object
+      required: [purchaseCount, totalCents, averageCents, discountTotalCents, discountAverageCents, productTotalCents, productAverageCents]
+      properties:
+        purchaseCount: {type: integer, minimum: 0}
+        totalCents: {$ref: '#/components/schemas/MoneyCents'}
+        averageCents: {$ref: '#/components/schemas/AverageCents'}
+        discountTotalCents: {$ref: '#/components/schemas/MoneyCents'}
+        discountAverageCents: {$ref: '#/components/schemas/AverageCents'}
+        productTotalCents: {$ref: '#/components/schemas/MoneyCents'}
+        productAverageCents: {$ref: '#/components/schemas/AverageCents'}
+    BreakdownRow:
+      type: object
+      required: [id, name, purchaseCount, totalCents, averageCents]
+      properties:
+        id: {type: integer, minimum: 1}
+        name: {type: string}
+        purchaseCount: {type: integer, minimum: 1}
+        totalCents: {$ref: '#/components/schemas/MoneyCents'}
+        averageCents: {$ref: '#/components/schemas/AverageCents'}
+    BreakdownPage:
+      type: object
+      required: [items, pagination]
+      properties:
+        items:
+          type: array
+          items: {$ref: '#/components/schemas/BreakdownRow'}
+        pagination: {$ref: '#/components/schemas/Pagination'}
