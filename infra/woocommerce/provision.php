@@ -103,13 +103,13 @@ $importProductImage = static function (string $asset, WC_Product $product): int 
 
 $categories = [];
 foreach ([
-    'conexoes' => 'Conexões',
-    'suportes' => 'Suportes',
-    'organizacao' => 'Organização',
-] as $slug => $name) {
+    'conexoes' => ['Conexões', 'Cabos e hubs USB-C para conectar seus dispositivos. Consulte as portas e a compatibilidade na descrição de cada acessório.'],
+    'suportes' => ['Suportes', 'Apoios para celular e notebook que elevam a tela e liberam espaço na mesa. Compare os formatos antes de escolher.'],
+    'organizacao' => ['Organização', 'Acessórios para organizar a mesa, separar os cabos e acomodar teclado e mouse em uma mesma superfície.'],
+] as $slug => [$name, $description]) {
     $category = get_term_by('slug', $slug, 'product_cat');
     if (!$category) {
-        $created = wp_insert_term($name, 'product_cat', ['slug' => $slug]);
+        $created = wp_insert_term($name, 'product_cat', ['slug' => $slug, 'description' => $description]);
         if (!is_wp_error($created)) {
             $categories[$slug] = (int) $created['term_id'];
             continue;
@@ -117,6 +117,12 @@ foreach ([
         $category = get_term_by('slug', $slug, 'product_cat');
         if (!$category) {
             WP_CLI::error('Não foi possível criar a categoria '.$name.'.');
+        }
+    }
+    if (trim($category->description) === '') {
+        $updated = wp_update_term($category->term_id, 'product_cat', ['description' => $description]);
+        if (is_wp_error($updated)) {
+            WP_CLI::error('Não foi possível atualizar a descrição da categoria '.$name.'.');
         }
     }
     $categories[$slug] = (int) $category->term_id;

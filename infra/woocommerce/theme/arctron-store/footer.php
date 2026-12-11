@@ -9,6 +9,8 @@ defined('ABSPATH') || exit;
         <a class="store-brand" href="<?php echo esc_url(home_url('/')); ?>">Arctron<span aria-hidden="true">.</span></a>
         <?php if (function_exists('wc_get_page_permalink')) : ?>
             <nav class="store-footer-links" aria-label="Links da loja">
+                <a href="<?php echo esc_url(wc_get_page_permalink('shop').'#produtos'); ?>">Catálogo</a>
+                <a href="<?php echo esc_url(wc_get_page_permalink('shop').'#guia-de-compra'); ?>">Guia de compra</a>
                 <a href="<?php echo esc_url(wc_get_page_permalink('myaccount')); ?>">Minha conta</a>
                 <a href="<?php echo esc_url(wc_get_cart_url()); ?>">Carrinho</a>
             </nav>

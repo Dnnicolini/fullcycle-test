@@ -118,6 +118,7 @@ final readonly class ApiEvents
             $response->setPrivate();
             $response->headers->addCacheControlDirective('no-store');
             $response->headers->set('X-Content-Type-Options', 'nosniff');
+            $response->headers->set('X-Robots-Tag', 'noindex, nofollow');
             $response->headers->set('X-Request-Id', $this->correlation->get());
         }
     }

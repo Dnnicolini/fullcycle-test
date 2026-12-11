@@ -280,6 +280,13 @@ button, input, select, textarea { font-family: inherit; }
 
 .store-catalog-head h1, .store-catalog-head h2 { font-size: clamp(1.7rem, 3.2vw, 2.4rem); }
 .store-catalog-head p { margin: 5px 0 0; color: var(--muted); font-size: .99rem; }
+.store-buying-guide {
+    max-width: 74ch;
+    margin-top: clamp(2rem, 6vw, 4rem);
+    scroll-margin-top: 20px;
+}
+.store-buying-guide h3 { margin: 1.25rem 0 .3rem; font-size: 1.1rem; }
+.store-buying-guide p { margin: 0; }
 .woocommerce .store-catalog-head .woocommerce-ordering { margin: 0; float: none; }
 
 .store-catalog-head select {

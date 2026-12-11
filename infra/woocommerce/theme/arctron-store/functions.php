@@ -6,6 +6,7 @@ namespace Arctron\Store;
 
 defined('ABSPATH') || exit;
 
+require_once __DIR__.'/seo.php';
 
 add_action('after_setup_theme', static function (): void {
     add_theme_support('title-tag');
@@ -83,6 +84,9 @@ add_action('woocommerce_before_main_content', static function (): void {
 });
 
 add_action('woocommerce_after_main_content', static function (): void {
+    if (showHero()) {
+        get_template_part('buying-guide');
+    }
     echo '</main>';
 });
 
