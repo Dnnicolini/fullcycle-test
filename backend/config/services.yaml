@@ -9,6 +9,7 @@ parameters:
     env(CPF_LOOKUP_PREVIOUS_KEYS): ''
     env(QUEUE_ENCRYPTION_PREVIOUS_KEYS): ''
     env(QUEUE_STATUS_CACHE_TTL): '5'
+    env(API_DOCS_ENABLED): '1'
     app.timezone: '%env(APP_TIMEZONE)%'
 
 services:
@@ -83,6 +84,11 @@ services:
             $previousKeys: '%env(QUEUE_ENCRYPTION_PREVIOUS_KEYS)%'
             $legacyAppSecret: '%env(APP_SECRET)%'
     App\Integration\WooCommerce\WooCommerceOrderMapper: ~
+
+    App\Controller\ApiDocsController:
+        arguments:
+            $specPath: '%kernel.project_dir%/openapi.yaml'
+            $docsEnabled: '%env(bool:API_DOCS_ENABLED)%'
 
     App\Controller\PurchaseReadController:
         arguments:

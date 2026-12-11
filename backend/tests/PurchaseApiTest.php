@@ -521,6 +521,28 @@ final class PurchaseApiTest extends WebTestCase
         self::assertResponseStatusCodeSame(404);
     }
 
+    public function testSwaggerUiAndOpenApiSpecAreServed(): void
+    {
+        $this->browser->request('GET', '/api/docs');
+        self::assertResponseIsSuccessful();
+        self::assertStringContainsString('text/html', (string) $this->browser->getResponse()->headers->get('Content-Type'));
+        self::assertStringContainsString('SwaggerUIBundle', (string) $this->browser->getResponse()->getContent());
+        self::assertStringContainsString('/api/openapi.json', (string) $this->browser->getResponse()->getContent());
+
+        $this->browser->request('GET', '/api/openapi.json');
+        self::assertResponseIsSuccessful();
+        $spec = $this->response();
+        self::assertSame('3.1.0', $spec['openapi']);
+        self::assertArrayHasKey('/api/purchases/{id}', $spec['paths']);
+        self::assertArrayHasKey('/api/purchases/trend', $spec['paths']);
+        self::assertArrayHasKey('/api/webhooks/woocommerce', $spec['paths']);
+
+        $this->browser->request('GET', '/api/openapi.yaml');
+        self::assertResponseIsSuccessful();
+        self::assertStringContainsString('application/yaml', (string) $this->browser->getResponse()->headers->get('Content-Type'));
+        self::assertStringStartsWith('openapi: 3.1.0', (string) $this->browser->getResponse()->getContent());
+    }
+
     public function testConcurrentRegistrationsOnlyCreateOnePurchase(): void
     {
         $first = $this->payload('RACE-001');

@@ -71,6 +71,7 @@ backend_env() {
     from_legacy MESSENGER_TRANSPORT_DSN || \
         printf '%s\n' 'MESSENGER_TRANSPORT_DSN=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/%2f'
     setting DASHBOARD_ORIGIN http://127.0.0.1:3100
+    setting API_DOCS_ENABLED 1
     setting DASHBOARD_USER operador
     if [[ "$reset_passwords" == true ]]; then
         printf '%s\n' 'DASHBOARD_PASSWORD=operador123' 'DASHBOARD_READER_PASSWORD=leitor123'
