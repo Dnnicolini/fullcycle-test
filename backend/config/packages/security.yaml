@@ -38,4 +38,6 @@ security:
         - { path: '^/api/webhooks/woocommerce$', roles: ROLE_WOOCOMMERCE_WEBHOOK }
         - { path: '^/api/purchases/(search|summary|breakdown|trend)$', roles: ROLE_DASHBOARD_READER }
         - { path: '^/api/purchases/[1-9][0-9]*$', roles: ROLE_DASHBOARD_READER }
+        - { path: '^/api/dashboard/(orders/[1-9][0-9]*/tickets|order-tickets/[1-9][0-9]*/decide)$', roles: ROLE_DASHBOARD_ORDER_MANAGER }
+        - { path: '^/api/dashboard/orders(?:/[1-9][0-9]*)?$', roles: ROLE_DASHBOARD_READER }
         - { path: '^/api/dashboard/(session|logout|queue|integrations)$', roles: ROLE_DASHBOARD_READER }

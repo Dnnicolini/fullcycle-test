@@ -36,7 +36,7 @@ final class PurchaseApiTest extends WebTestCase
         $this->browser = self::createClient();
         $this->database = self::getContainer()->get(Connection::class);
         self::assertSame('arctron_test', $this->database->fetchOne('SELECT current_database()'));
-        $this->database->executeStatement('TRUNCATE purchase_items, purchases, customers, products, integration_activity, audit_logs, dashboard_users RESTART IDENTITY');
+        $this->database->executeStatement('TRUNCATE order_tickets, purchase_items, purchases, customers, products, integration_activity, audit_logs, dashboard_users RESTART IDENTITY');
         $application = new Application(self::$kernel);
         $tester = new CommandTester($application->find('app:seed-users'));
         self::assertSame(0, $tester->execute(['username' => $_SERVER['DASHBOARD_USER']]));
@@ -536,6 +536,9 @@ final class PurchaseApiTest extends WebTestCase
         self::assertArrayHasKey('/api/purchases/{id}', $spec['paths']);
         self::assertArrayHasKey('/api/purchases/trend', $spec['paths']);
         self::assertArrayHasKey('/api/webhooks/woocommerce', $spec['paths']);
+        self::assertArrayHasKey('200', $spec['paths']['/api/dashboard/orders']['get']['responses']);
+        self::assertArrayHasKey('201', $spec['paths']['/api/dashboard/orders/{id}/tickets']['post']['responses']);
+        self::assertArrayHasKey('503', $spec['paths']['/api/dashboard/order-tickets/{id}/decide']['post']['responses']);
 
         $this->browser->request('GET', '/api/openapi.yaml');
         self::assertResponseIsSuccessful();

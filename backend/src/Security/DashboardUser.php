@@ -14,6 +14,7 @@ final readonly class DashboardUser implements UserInterface, PasswordAuthenticat
         private string $username,
         #[\SensitiveParameter] private string $passwordHash,
         private bool $canRead,
+        private bool $canManageOrders = false,
     ) {
     }
 
@@ -33,7 +34,9 @@ final readonly class DashboardUser implements UserInterface, PasswordAuthenticat
             return [];
         }
 
-        return ['ROLE_DASHBOARD_READER'];
+        return $this->canManageOrders
+            ? ['ROLE_DASHBOARD_READER', 'ROLE_DASHBOARD_ORDER_MANAGER']
+            : ['ROLE_DASHBOARD_READER'];
     }
 
     #[\Deprecated(since: 'symfony/security-core 7.3')]
@@ -41,7 +44,7 @@ final readonly class DashboardUser implements UserInterface, PasswordAuthenticat
     {
     }
 
-    /** @return array{username: non-empty-string, fingerprint: string, canRead: bool} */
+    /** @return array{username: non-empty-string, fingerprint: string, canRead: bool, canManageOrders: bool} */
     public function __serialize(): array
     {
         return [
@@ -49,14 +52,16 @@ final readonly class DashboardUser implements UserInterface, PasswordAuthenticat
             // Symfony compares the fingerprint with the current hash when refreshing a session.
             'fingerprint' => hash('crc32c', $this->passwordHash),
             'canRead' => $this->canRead,
+            'canManageOrders' => $this->canManageOrders,
         ];
     }
 
-    /** @param array{username: non-empty-string, fingerprint: string, canRead: bool} $data */
+    /** @param array{username: non-empty-string, fingerprint: string, canRead: bool, canManageOrders?: bool} $data */
     public function __unserialize(array $data): void
     {
         $this->username = $data['username'];
         $this->passwordHash = $data['fingerprint'];
         $this->canRead = $data['canRead'];
+        $this->canManageOrders = $data['canManageOrders'] ?? false;
     }
 }

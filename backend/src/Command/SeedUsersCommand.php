@@ -29,6 +29,7 @@ final class SeedUsersCommand extends Command
         #[\SensitiveParameter] private readonly string $readerPassword,
         #[\SensitiveParameter] private readonly string $legacyUsers,
         private readonly bool $allowPasswordUpdate = false,
+        private readonly bool $enableOperatorOrderManagement = false,
     ) {
         parent::__construct();
     }
@@ -174,13 +175,23 @@ final class SeedUsersCommand extends Command
             $rows[] = [(string) $key, $user['username'], $hash, $user['canRead'], $user['enabled']];
         }
 
-        return $this->database->transactional(static function (Connection $database) use ($rows): int {
+        $operatorKey = strtolower($this->operator);
+        $grantManagement = $this->enableOperatorOrderManagement && $operatorKey !== '' && isset($users[$operatorKey]);
+
+        return $this->database->transactional(static function (Connection $database) use ($rows, $operatorKey, $grantManagement): int {
             $created = 0;
             foreach ($rows as $row) {
                 $created += (int) $database->executeStatement(
                     'INSERT INTO dashboard_users (username_key, username, password_hash, can_read, enabled) VALUES (?, ?, ?, ?, ?) ON CONFLICT (username_key) DO NOTHING',
                     $row,
                     [ParameterType::STRING, ParameterType::STRING, ParameterType::STRING, ParameterType::BOOLEAN, ParameterType::BOOLEAN],
+                );
+            }
+
+            if ($grantManagement) {
+                $database->executeStatement(
+                    'UPDATE dashboard_users SET can_manage_orders = TRUE WHERE username_key = ? AND can_read AND enabled AND NOT can_manage_orders',
+                    [$operatorKey],
                 );
             }
 

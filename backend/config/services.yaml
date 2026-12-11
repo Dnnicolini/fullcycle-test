@@ -5,6 +5,8 @@ parameters:
     env(DASHBOARD_PASSWORD_HASH): ''
     env(DASHBOARD_READER_PASSWORD): ''
     env(DASHBOARD_LOCAL_PASSWORD_RESET_ENABLED): '0'
+    env(DASHBOARD_ENABLE_ORDER_MANAGEMENT): '0'
+    env(WOOCOMMERCE_ORDER_ACTION_URL): ''
     env(APP_TIMEZONE): 'America/Porto_Velho'
     env(CPF_LOOKUP_PREVIOUS_KEYS): ''
     env(QUEUE_ENCRYPTION_PREVIOUS_KEYS): ''
@@ -48,6 +50,14 @@ services:
             $readerPassword: '%env(DASHBOARD_READER_PASSWORD)%'
             $legacyUsers: '%env(DASHBOARD_DEMO_USERS)%'
             $allowPasswordUpdate: '%env(bool:DASHBOARD_LOCAL_PASSWORD_RESET_ENABLED)%'
+            $enableOperatorOrderManagement: '%env(bool:DASHBOARD_ENABLE_ORDER_MANAGEMENT)%'
+
+    App\Orders\OrderTickets: ~
+    App\Orders\OrderActionGateway: '@App\Orders\WooOrderActionGateway'
+    App\Orders\WooOrderActionGateway:
+        arguments:
+            $url: '%env(WOOCOMMERCE_ORDER_ACTION_URL)%'
+            $webhookSecret: '%env(WOOCOMMERCE_WEBHOOK_SECRET)%'
 
     App\Http\ApiEvents:
         arguments:

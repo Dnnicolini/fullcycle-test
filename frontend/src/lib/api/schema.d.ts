@@ -4,6 +4,88 @@
  */
 
 export interface paths {
+    "/api/dashboard/orders": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Lista pedidos sincronizados da loja e seus tickets
+         * @description Retorna até 25 pedidos por página em ordem decrescente de ID, incluindo pedidos encerrados. Envie o cursor da página anterior para continuar.
+         */
+        get: operations["listDashboardOrders"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dashboard/orders/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Consulta os detalhes de um pedido sincronizado da loja
+         * @description Inclui itens, valores e observações do pedido WooCommerce, mesmo após seu encerramento.
+         */
+        get: operations["getDashboardOrderDetail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dashboard/orders/{id}/tickets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Abre ticket de cancelamento ou reembolso
+         * @description Requer ROLE_DASHBOARD_ORDER_MANAGER. A mesma solicitação aberta pode ser repetida e retorna o ticket existente.
+         */
+        post: operations["openDashboardOrderTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dashboard/order-tickets/{id}/decide": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Aprova ou rejeita um ticket de pedido
+         * @description Requer ROLE_DASHBOARD_ORDER_MANAGER. Aprovação aplica a operação na loja WooCommerce local.
+         *     O reembolso integral da demonstração é registrado no WooCommerce sem movimentação financeira.
+         *     Em caso de resposta incerta, repita a aprovação do mesmo ticket para verificar a aplicação.
+         */
+        post: operations["decideDashboardOrderTicket"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/health": {
         parameters: {
             query?: never;
@@ -283,6 +365,58 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        DashboardOrderPage: {
+            items: components["schemas"]["DashboardOrder"][];
+            /** Format: int64 */
+            nextBeforeId: number | null;
+            canManage: boolean;
+        };
+        DashboardOrder: {
+            /** Format: int64 */
+            id: number;
+            /** @example woo:80 */
+            reference: string;
+            customerName: string;
+            /** Format: int64 */
+            totalCents: number;
+            /** Format: date-time */
+            purchasedAt: string;
+            /**
+             * @description Situação analítica local da compra.
+             * @enum {string}
+             */
+            status: "confirmed" | "cancelled";
+            tickets: components["schemas"]["OrderTicket"][];
+        };
+        OpenOrderTicket: {
+            /** @enum {string} */
+            type: "cancel" | "refund";
+            reason: string;
+        };
+        DecideOrderTicket: {
+            /** @enum {string} */
+            decision: "approve" | "reject";
+            /** @description Obrigatória para rejeitar. Omita quando não houver observação de aprovação. */
+            note?: string;
+        };
+        OrderTicket: {
+            /** Format: int64 */
+            id: number;
+            /** @enum {string} */
+            type: "cancel" | "refund";
+            /** @enum {string} */
+            status: "open" | "approved" | "rejected";
+            reason: string;
+            /** Format: date-time */
+            createdAt: string;
+            createdBy: string;
+            /** Format: date-time */
+            resolvedAt: string | null;
+            resolvedBy: string | null;
+            decisionNote: string | null;
+            /** @description Uma aprovação foi iniciada e requer confirmação antes de rejeitar. */
+            approvalPending: boolean;
+        };
         ApiError: {
             /** @description Mensagem resumida segura para exibição (sem stack traces ou PII). */
             message: string;
@@ -633,6 +767,132 @@ export interface components {
 }
 export type $defs = Record<string, never>;
 export interface operations {
+    listDashboardOrders: {
+        parameters: {
+            query?: {
+                beforeId?: number;
+                /** @description Referência WooCommerce exata. */
+                reference?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Página de pedidos com a permissão de operação da sessão atual. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DashboardOrderPage"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            422: components["responses"]["ValidationError"];
+        };
+    };
+    getDashboardOrderDetail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description ID interno exibido pela listagem de pedidos. */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Detalhes do pedido WooCommerce. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PurchaseDetail"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+        };
+    };
+    openDashboardOrderTicket: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                Origin: components["parameters"]["DashboardOriginHeader"];
+            };
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["OpenOrderTicket"];
+            };
+        };
+        responses: {
+            /** @description Ticket aberto ou recuperado. */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderTicket"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Error"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationError"];
+        };
+    };
+    decideDashboardOrderTicket: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                Origin: components["parameters"]["DashboardOriginHeader"];
+            };
+            path: {
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DecideOrderTicket"];
+            };
+        };
+        responses: {
+            /** @description Ticket com a decisão registrada. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OrderTicket"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Error"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationError"];
+            503: components["responses"]["Error"];
+        };
+    };
     health: {
         parameters: {
             query?: never;

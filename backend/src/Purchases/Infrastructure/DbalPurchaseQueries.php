@@ -37,6 +37,11 @@ final readonly class DbalPurchaseQueries implements PurchaseQueries
         return $this->findDetail($id, "status = 'confirmed'");
     }
 
+    public function findWooOrderById(int $id): ?PurchaseDetail
+    {
+        return $this->findDetail($id, "reference ~ '^woo:[1-9][0-9]{0,18}$'");
+    }
+
     private function findDetail(int $id, string $condition): ?PurchaseDetail
     {
         $row = $this->connection->createQueryBuilder()

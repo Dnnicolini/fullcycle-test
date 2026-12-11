@@ -8,6 +8,8 @@ interface PurchaseQueries
 {
     public function findById(int $id): ?PurchaseDetail;
 
+    public function findWooOrderById(int $id): ?PurchaseDetail;
+
     public function search(PurchaseFilters $filters): PurchasePage;
 
     public function summary(PurchaseFilters $filters): PurchaseSummary;

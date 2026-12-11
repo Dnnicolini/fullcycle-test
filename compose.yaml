@@ -54,6 +54,7 @@ services:
       DEMO_SEED_ENABLED: '1'
       PURCHASE_WRITE_TOKEN: ${PURCHASE_WRITE_TOKEN:?Execute ./bin/setup}
       WOOCOMMERCE_WEBHOOK_SECRET: ${WOOCOMMERCE_WEBHOOK_SECRET:?Execute ./bin/setup}
+      WOOCOMMERCE_ORDER_ACTION_URL: 'http://shop/?rest_route=/arctron/v1/order-action'
     ports:
       - 127.0.0.1:8180:80
     depends_on:
@@ -96,6 +97,7 @@ services:
       DASHBOARD_READER_PASSWORD: ${DASHBOARD_READER_PASSWORD:-}
       DASHBOARD_DEMO_USERS: ${DASHBOARD_DEMO_USERS:-}
       DASHBOARD_LOCAL_PASSWORD_RESET_ENABLED: '1'
+      DASHBOARD_ENABLE_ORDER_MANAGEMENT: '1'
 
   web:
     build:
@@ -162,6 +164,7 @@ services:
     volumes: &shop-volumes
       - shop-files:/var/www/html
       - ./infra/woocommerce/arctron-local.php:/var/www/html/wp-content/mu-plugins/arctron-local.php:ro
+      - ./infra/woocommerce/order-actions.php:/var/www/html/wp-content/mu-plugins/arctron-order-actions.php:ro
       - ./infra/woocommerce/theme/arctron-store:/var/www/html/wp-content/themes/arctron-store:ro
     ports:
       - 127.0.0.1:8181:80

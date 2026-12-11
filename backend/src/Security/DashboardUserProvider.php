@@ -20,9 +20,9 @@ final readonly class DashboardUserProvider implements UserProviderInterface
 
     public function loadUserByIdentifier(string $identifier): DashboardUser
     {
-        /** @var array{username: non-empty-string, password_hash: string, can_read: bool}|false $row */
+        /** @var array{username: non-empty-string, password_hash: string, can_read: bool, can_manage_orders: bool}|false $row */
         $row = $this->database->fetchAssociative(
-            'SELECT username, password_hash, can_read FROM dashboard_users WHERE username_key = ? AND enabled',
+            'SELECT username, password_hash, can_read, can_manage_orders FROM dashboard_users WHERE username_key = ? AND enabled',
             [strtolower($identifier)],
         );
 
@@ -32,7 +32,7 @@ final readonly class DashboardUserProvider implements UserProviderInterface
             throw $exception;
         }
 
-        return new DashboardUser($row['username'], $row['password_hash'], $row['can_read']);
+        return new DashboardUser($row['username'], $row['password_hash'], $row['can_read'], $row['can_manage_orders']);
     }
 
     public function refreshUser(UserInterface $user): DashboardUser
