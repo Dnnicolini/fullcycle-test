@@ -17,4 +17,4 @@ RUN apt-get update \
 
 COPY --from=cli /usr/local/bin/wp /usr/local/bin/wp
 COPY --chmod=0755 provision-shop run-scheduler /opt/arctron/
-COPY provision.php /opt/arctron/
+COPY provision.php run-scenarios.php /opt/arctron/

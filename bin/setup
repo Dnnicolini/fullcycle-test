@@ -5,12 +5,14 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 umask 077
 
 commerce=true
+seed=false
 reset_passwords=false
 for arg in "$@"; do
     case "$arg" in
         --core-only) commerce=false ;;
+        --seed) seed=true ;;
         --reset-local-passwords) reset_passwords=true ;;
-        *) printf 'Uso: %s [--core-only] [--reset-local-passwords]\n' "$0" >&2; exit 2 ;;
+        *) printf 'Uso: %s [--core-only] [--seed] [--reset-local-passwords]\n' "$0" >&2; exit 2 ;;
     esac
 done
 
@@ -134,6 +136,9 @@ if [[ "$reset_passwords" == true ]]; then
     '
 fi
 ./bin/compose exec -T --user www-data api php bin/console messenger:setup-transports --no-interaction
+if [[ "$seed" == true ]]; then
+    ./bin/compose exec -T --user www-data api php bin/console app:seed-demo --no-interaction
+fi
 ./bin/compose up -d purchase-worker
 
 if [[ "$commerce" == true ]]; then

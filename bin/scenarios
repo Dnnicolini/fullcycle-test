@@ -1,0 +1,177 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+
+usage() {
+    cat <<'EOF'
+Uso:
+  ./bin/scenarios homolog users [--list|NOME]
+  ./bin/scenarios homolog seed [list|all|recent|history|edge|seed-NNN] [--dry-run]
+  ./bin/scenarios homolog woo [simple|coupon|lifecycle|pending|all] [--count N]
+  ./bin/scenarios homolog all [--count N]
+  ./bin/scenarios prod api|woo|all
+
+Homolog usa a loja Docker local. --count aceita de 1 a 50 pedidos por cenário (padrão 1).
+Prod faz consultas HTTP GET usando ARCTRON_PROD_API_URL e ARCTRON_PROD_WOO_URL.
+EOF
+}
+
+invalid() {
+    printf '%s\n' "$1" >&2
+    usage >&2
+    exit 2
+}
+
+check_url() {
+    if [[ ! "$1" =~ ^https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?(/[A-Za-z0-9_./~-]*)?$ ]]; then
+        invalid "Configure $2 com uma URL HTTPS base, sem credenciais, query ou fragmento."
+    fi
+}
+
+check_service() {
+    local service=$1 url=$2 code
+    if ! code=$(curl --disable --silent --proto '=https' --request GET --connect-timeout 5 \
+        --max-time 15 --output /dev/null --write-out '%{http_code}' "$url"); then
+        printf 'Falha ao consultar %s.\n' "$service" >&2
+        return 1
+    fi
+    printf '%s HTTP %s\n' "$service" "$code"
+    [[ "$code" == 200 ]]
+}
+
+parse_count() {
+    count=1
+    if (($# == 0)); then
+        return
+    fi
+    if (($# != 2)) || [[ "$1" != --count || ! "$2" =~ ^([1-9]|[1-4][0-9]|50)$ ]]; then
+        invalid 'Use --count com um inteiro de 1 a 50.'
+    fi
+    count=$2
+}
+
+if [[ "${1:-}" == --help || "${1:-}" == -h ]]; then
+    usage
+    exit
+fi
+if (($# < 2)); then
+    invalid 'Informe o ambiente e o comando.'
+fi
+environment=$1
+action=$2
+shift 2
+
+if [[ "$environment" == prod ]]; then
+    (($# == 0)) || invalid 'Os comandos de produção não recebem argumentos extras.'
+    case "$action" in
+        api|woo|all) ;;
+        *) invalid 'Em produção, use api, woo ou all para consultas de disponibilidade.' ;;
+    esac
+
+    api_base=${ARCTRON_PROD_API_URL:-}
+    woo_base=${ARCTRON_PROD_WOO_URL:-}
+    if [[ "$action" != woo ]]; then
+        check_url "$api_base" ARCTRON_PROD_API_URL
+    fi
+    if [[ "$action" != api ]]; then
+        check_url "$woo_base" ARCTRON_PROD_WOO_URL
+    fi
+    result=0
+    if [[ "$action" != woo ]]; then
+        check_service 'API Arctron' "${api_base%/}/api/health" || result=1
+    fi
+    if [[ "$action" != api ]]; then
+        check_service 'WooCommerce Store API' "${woo_base%/}/?rest_route=/wc/store/v1" || result=1
+    fi
+    exit "$result"
+fi
+[[ "$environment" == homolog ]] || invalid 'Use o ambiente homolog ou prod.'
+
+seed_args=()
+case "$action" in
+    users)
+        (($# <= 1)) || invalid 'Informe um usuário por execução ou omita o nome para semear todos.'
+        if (($# == 1)); then
+            if [[ "$1" == --list ]]; then
+                seed_args=(--list)
+            else
+                seed_args=(-- "$1")
+            fi
+        fi
+        ;;
+    seed)
+        selection=all
+        if (($#)) && [[ "$1" != --dry-run ]]; then
+            selection=$1
+            shift
+        fi
+        case "$selection" in
+            list) seed_args=(--list) ;;
+            all|recent|history|edge) seed_args=(--group="$selection") ;;
+            seed-[0-9][0-9][0-9]) seed_args=(--reference="$selection") ;;
+            *) invalid 'Informe um grupo ou referência de seed. Consulte homolog seed list.' ;;
+        esac
+        if (($# == 1)) && [[ "$1" == --dry-run && "$selection" != list ]]; then
+            seed_args+=(--dry-run)
+        elif (($# != 0)); then
+            invalid 'Use --dry-run com uma referência ou grupo de compras.'
+        fi
+        ;;
+    woo)
+        scenario=all
+        if (($#)) && [[ "$1" != --count ]]; then
+            scenario=$1
+            shift
+        fi
+        case "$scenario" in
+            simple|coupon|lifecycle|pending|all) ;;
+            *) invalid 'Informe um cenário WooCommerce válido.' ;;
+        esac
+        parse_count "$@"
+        ;;
+    all)
+        scenario=all
+        parse_count "$@"
+        ;;
+    *) invalid 'Em homologação, use users, seed, woo ou all.' ;;
+esac
+
+
+seed_users() {
+    ./bin/compose --profile tools run --rm --no-deps -T seed-users \
+        php bin/console app:seed-users --no-interaction "$@"
+}
+
+seed_purchases() {
+    ./bin/compose exec -T --user www-data api php bin/console app:seed-demo --no-interaction "$@"
+}
+
+run_woo() {
+    local offset=0 batch remaining
+    while ((offset < count)); do
+        remaining=$((count - offset))
+        # O WP-CLI carrega WordPress e WooCommerce novamente a cada lote para limitar o uso de memória.
+        batch=$((remaining > 2 ? 2 : remaining))
+        ./bin/compose --profile commerce exec -T shop \
+            php -d memory_limit=256M /usr/local/bin/wp --allow-root --path=/var/www/html \
+            --url=http://127.0.0.1:8181 eval-file /opt/arctron/run-scenarios.php \
+            "$scenario" "$batch" "$offset" --use-include
+        offset=$((offset + batch))
+    done
+}
+
+case "$action" in
+    users) seed_users "${seed_args[@]}" ;;
+    seed) seed_purchases "${seed_args[@]}" ;;
+    woo) run_woo ;;
+    all)
+        if [[ $(./bin/compose --profile commerce ps --status running --services shop) != shop ]]; then
+            printf 'A loja não está em execução. Suba a stack completa com ./bin/setup.\n' >&2
+            exit 1
+        fi
+        seed_users
+        seed_purchases --group=all
+        run_woo
+        ;;
+esac

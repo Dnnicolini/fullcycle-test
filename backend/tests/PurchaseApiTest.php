@@ -543,6 +543,49 @@ final class PurchaseApiTest extends WebTestCase
         self::assertStringStartsWith('openapi: 3.1.0', (string) $this->browser->getResponse()->getContent());
     }
 
+    public function testSeedDemoCommandIsIdempotent(): void
+    {
+        $application = new Application(self::$kernel);
+        $tester = new CommandTester($application->find('app:seed-demo'));
+
+        self::assertSame(0, $tester->execute([]));
+        self::assertStringContainsString('18 compras criadas, 0 já existentes', $tester->getDisplay());
+        self::assertSame(18, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+
+        self::assertSame(0, $tester->execute([]));
+        self::assertStringContainsString('0 compras criadas, 18 já existentes', $tester->getDisplay());
+        self::assertSame(18, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+    }
+
+    public function testSeedDemoCommandRunsOnePurchaseOrGroupAndCompletesAllGroups(): void
+    {
+        $application = new Application(self::$kernel);
+        $tester = new CommandTester($application->find('app:seed-demo'));
+
+        self::assertSame(0, $tester->execute(['--group' => 'recent']));
+        self::assertStringContainsString('10 compras criadas, 0 já existentes', $tester->getDisplay());
+        self::assertSame(10, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+
+        self::assertSame(0, $tester->execute(['--reference' => 'seed-019']));
+        self::assertStringContainsString('1 compra criada, 0 já existentes', $tester->getDisplay());
+        self::assertSame(11, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+        self::assertSame(2, (int) $this->database->fetchOne(
+            "SELECT COUNT(DISTINCT customer_id) FROM purchases WHERE customer_name = 'Camila Nogueira'",
+        ));
+
+        self::assertSame(0, $tester->execute(['--group' => 'history']));
+        self::assertStringContainsString('8 compras criadas, 0 já existentes', $tester->getDisplay());
+
+        self::assertSame(0, $tester->execute(['--group' => 'all']));
+        self::assertStringContainsString('5 compras criadas, 19 já existentes', $tester->getDisplay());
+        self::assertSame(24, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+        self::assertSame(0, (int) $this->database->fetchOne("SELECT total_cents FROM purchases WHERE reference = 'seed-020'"));
+        self::assertSame(7590, (int) $this->database->fetchOne("SELECT discount_cents FROM purchases WHERE reference = 'seed-020'"));
+
+        self::assertSame(0, $tester->execute(['--group' => 'edge']));
+        self::assertStringContainsString('0 compras criadas, 6 já existentes', $tester->getDisplay());
+    }
+
     public function testConcurrentRegistrationsOnlyCreateOnePurchase(): void
     {
         $first = $this->payload('RACE-001');
