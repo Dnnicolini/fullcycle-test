@@ -162,6 +162,7 @@ services:
     volumes: &shop-volumes
       - shop-files:/var/www/html
       - ./infra/woocommerce/arctron-local.php:/var/www/html/wp-content/mu-plugins/arctron-local.php:ro
+      - ./infra/woocommerce/theme/arctron-store:/var/www/html/wp-content/themes/arctron-store:ro
     ports:
       - 127.0.0.1:8181:80
     depends_on:

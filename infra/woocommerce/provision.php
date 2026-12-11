@@ -43,23 +43,172 @@ if (!get_option('arctron_demo_provisioned')) {
     ]);
 }
 
-foreach ([
-    ['ARG-CABO', 'Cabo USB-C', 'cabo-usb-c', '10.00'],
-    ['ARG-SUPORTE', 'Suporte de mesa', 'suporte-de-mesa', '5.00'],
-] as [$sku, $name, $slug, $price]) {
-    if (wc_get_product_id_by_sku($sku)) {
-        continue;
+if (!get_option('arctron_storefront_configured')) {
+    foreach ([
+        'shop' => ['Shop', 'Loja'],
+        'cart' => ['Cart', 'Carrinho'],
+        'checkout' => ['Checkout', 'Finalizar compra'],
+        'myaccount' => ['My account', 'Minha conta'],
+    ] as $pageType => [$originalTitle, $localizedTitle]) {
+        $page = get_post(wc_get_page_id($pageType));
+        if ($page && $page->post_title === $originalTitle) {
+            wp_update_post(['ID' => $page->ID, 'post_title' => $localizedTitle]);
+        }
+    }
+    update_option('woocommerce_price_decimal_sep', ',');
+    update_option('woocommerce_price_thousand_sep', '.');
+    update_option('woocommerce_currency_pos', 'left_space');
+    update_option('arctron_storefront_configured', true, false);
+}
+
+$importProductImage = static function (string $asset, WC_Product $product): int {
+    require_once ABSPATH.'wp-admin/includes/file.php';
+    require_once ABSPATH.'wp-admin/includes/media.php';
+    require_once ABSPATH.'wp-admin/includes/image.php';
+
+    $source = get_theme_file_path('assets/'.$asset);
+    if (!is_readable($source)) {
+        WP_CLI::error('Imagem do catálogo ausente no tema: '.$asset);
     }
 
-    $product = new WC_Product_Simple();
-    $product->set_name($name);
-    $product->set_slug($slug);
-    $product->set_sku($sku);
-    $product->set_regular_price($price);
-    $product->set_price($price);
-    $product->set_virtual(true);
-    $product->set_status('publish');
-    $product->save();
+    $temporaryFile = wp_tempnam($asset);
+    if (!$temporaryFile) {
+        WP_CLI::error('Não foi possível preparar a imagem: '.$asset);
+    }
+
+    try {
+        $attachmentId = copy($source, $temporaryFile)
+            ? media_handle_sideload([
+                'name' => $asset,
+                'tmp_name' => $temporaryFile,
+                'type' => 'image/webp',
+                'size' => filesize($temporaryFile),
+                'error' => UPLOAD_ERR_OK,
+            ], $product->get_id(), $product->get_name())
+            : new WP_Error('arctron_copy_failed', 'Não foi possível copiar a imagem.');
+    } finally {
+        if (is_file($temporaryFile)) {
+            wp_delete_file($temporaryFile);
+        }
+    }
+
+    if (is_wp_error($attachmentId)) {
+        WP_CLI::error(sprintf('Falha ao importar %s. %s', $asset, $attachmentId->get_error_message()));
+    }
+
+    update_post_meta($attachmentId, '_wp_attachment_image_alt', $product->get_name());
+
+    return $attachmentId;
+};
+
+$categories = [];
+foreach ([
+    'conexoes' => 'Conexões',
+    'suportes' => 'Suportes',
+    'organizacao' => 'Organização',
+] as $slug => $name) {
+    $category = get_term_by('slug', $slug, 'product_cat');
+    if (!$category) {
+        $created = wp_insert_term($name, 'product_cat', ['slug' => $slug]);
+        if (!is_wp_error($created)) {
+            $categories[$slug] = (int) $created['term_id'];
+            continue;
+        }
+        $category = get_term_by('slug', $slug, 'product_cat');
+        if (!$category) {
+            WP_CLI::error('Não foi possível criar a categoria '.$name.'.');
+        }
+    }
+    $categories[$slug] = (int) $category->term_id;
+}
+
+$defaultCategory = (int) get_option('default_product_cat');
+$catalog = [
+    'ARG-CABO' => [
+        'name' => 'Cabo USB-C',
+        'slug' => 'cabo-usb-c',
+        'price' => '10.00',
+        'category' => 'conexoes',
+        'summary' => 'Cabo USB-C com revestimento trançado para carregar e conectar seus dispositivos.',
+        'description' => 'Com conectores USB-C nas duas pontas, este cabo serve para carregar dispositivos compatíveis ou conectá-los a um computador. O revestimento têxtil trançado acompanha o uso diário e facilita guardar o cabo enrolado ao fim do dia.',
+    ],
+    'ARG-SUPORTE' => [
+        'name' => 'Suporte de mesa',
+        'slug' => 'suporte-de-mesa',
+        'price' => '5.00',
+        'category' => 'suportes',
+        'summary' => 'Suporte de metal para deixar o celular à vista e liberar espaço na mesa.',
+        'description' => 'A base de metal apoia o celular em um ângulo confortável para consultar notificações ou fazer uma chamada. Use o suporte na mesa de trabalho ou ao lado do computador, com o aparelho na vertical ou na horizontal.',
+    ],
+    'ARG-HUB' => [
+        'name' => 'Hub USB-C 5 em 1',
+        'slug' => 'hub-usb-c',
+        'price' => '79.90',
+        'category' => 'conexoes',
+        'summary' => 'Conecte acessórios, monitor e cartões de memória por uma porta USB-C.',
+        'description' => 'O hub reúne duas portas USB-A, uma saída HDMI e leitores SD e microSD em um corpo compacto. Use as portas USB-A para acessórios como teclado e mouse e verifique se a porta USB-C do computador oferece saída de vídeo antes de conectar um monitor.',
+    ],
+    'ARG-SUPORTE-NOTEBOOK' => [
+        'name' => 'Suporte para notebook',
+        'slug' => 'suporte-notebook',
+        'price' => '69.90',
+        'category' => 'suportes',
+        'summary' => 'Eleve o notebook e ganhe espaço para um teclado externo.',
+        'description' => 'A estrutura de metal eleva a tela e deixa espaço livre sob o notebook. O desenho aberto facilita a circulação de ar ao redor da base. Para montar uma estação fixa, combine o suporte com teclado e mouse externos.',
+    ],
+    'ARG-DESK-MAT' => [
+        'name' => 'Desk mat grafite',
+        'slug' => 'desk-mat',
+        'price' => '49.90',
+        'category' => 'organizacao',
+        'summary' => 'Uma superfície grafite para apoiar teclado e mouse.',
+        'description' => 'A superfície têxtil contínua acomoda o teclado e a área de movimento do mouse. A base aderente ajuda a manter o tapete no lugar enquanto você trabalha. Para a limpeza do dia a dia, passe um pano macio levemente úmido.',
+    ],
+    'ARG-ORGANIZADOR' => [
+        'name' => 'Organizador de cabos',
+        'slug' => 'organizador-cabos',
+        'price' => '19.90',
+        'category' => 'organizacao',
+        'summary' => 'Mantenha os cabos mais usados no lugar e ao alcance da mão.',
+        'description' => 'Os encaixes flexíveis mantêm cabos finos separados sobre a mesa e evitam que as pontas escorreguem quando um dispositivo é desconectado. Use o organizador em uma superfície plana e passe um cabo por encaixe.',
+    ],
+];
+
+foreach ($catalog as $sku => $entry) {
+    $productId = wc_get_product_id_by_sku($sku);
+    if ($productId) {
+        $product = wc_get_product($productId);
+        if (!$product) {
+            WP_CLI::error('Não foi possível carregar o produto '.$sku.'.');
+        }
+    } else {
+        $product = new WC_Product_Simple();
+        $product->set_name($entry['name']);
+        $product->set_slug($entry['slug']);
+        $product->set_sku($sku);
+        $product->set_regular_price($entry['price']);
+        $product->set_price($entry['price']);
+        $product->set_virtual(true);
+        $product->set_status('publish');
+        $product->set_category_ids([$categories[$entry['category']]]);
+        $product->save();
+    }
+
+    if (array_diff($product->get_category_ids('edit'), [$defaultCategory]) === []) {
+        $product->set_category_ids([$categories[$entry['category']]]);
+    }
+    if (trim($product->get_short_description('edit')) === '') {
+        $product->set_short_description($entry['summary']);
+    }
+    if (trim($product->get_description('edit')) === '') {
+        $product->set_description($entry['description']);
+    }
+    if (!$product->get_image_id('edit')) {
+        $product->set_image_id($importProductImage($entry['slug'].'.webp', $product));
+    }
+    if ($product->get_changes()) {
+        $product->save();
+    }
 }
 
 if (!wc_get_coupon_id_by_code('demo10')) {

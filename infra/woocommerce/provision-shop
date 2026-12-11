@@ -31,6 +31,17 @@ if ! wp_cli plugin is-active woocommerce; then
     wp_cli plugin activate woocommerce
 fi
 
+if [ "$(wp_cli option get WPLANG --quiet 2>/dev/null || true)" != pt_BR ]; then
+    wp_cli language core install pt_BR --activate || printf 'Não foi possível instalar o pacote pt_BR.\n' >&2
+fi
+if ! wp_cli language plugin is-installed woocommerce pt_BR; then
+    wp_cli language plugin install woocommerce pt_BR || printf 'Não foi possível instalar a tradução do WooCommerce.\n' >&2
+fi
+
+if ! wp_cli theme is-active arctron-store; then
+    wp_cli theme activate arctron-store
+fi
+
 mkdir -p wp-content/uploads
 chown -R www-data:www-data wp-content/uploads
 runuser -u www-data -- wp --url=http://127.0.0.1:8181 eval-file /opt/arctron/provision.php "$mode" --use-include
