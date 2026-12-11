@@ -97,11 +97,16 @@ services:
       DASHBOARD_LOCAL_PASSWORD_RESET_ENABLED: '1'
 
   web:
-    build: ./frontend
+    build:
+      context: ./frontend
+      args:
+        NEXT_PUBLIC_APP_TIMEZONE: ${NEXT_PUBLIC_APP_TIMEZONE:-America/Porto_Velho}
+    environment:
+      API_INTERNAL_URL: http://api
     ports:
       - 127.0.0.1:3100:3000
     healthcheck:
-      test: [CMD, node, '-e', 'fetch("http://127.0.0.1:3000/").then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))']
+      test: [CMD, node, '-e', 'fetch("http://127.0.0.1:3000/login").then(r => process.exit(r.ok ? 0 : 1)).catch(() => process.exit(1))']
       interval: 3s
       timeout: 3s
       retries: 20

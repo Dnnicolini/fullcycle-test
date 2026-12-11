@@ -8,7 +8,7 @@ export type ReportType = "transactions" | "customer" | "product";
 export type ReportDates = { dateFrom: string; dateTo: string };
 
 type ReportColumn = { label: string; width: number | "*"; numeric?: boolean };
-type Page<T> = { items: T[]; pagination: SearchResult["pagination"] };
+type Page<T> = { items: T[]; pagination: SearchResult["pagination"]; snapshotMaxId: number | null };
 
 export type ReportData = { columns: ReportColumn[]; rows: string[][] };
 
@@ -20,14 +20,15 @@ export const reportTypes = {
 
 const pageSize = 100;
 
-async function collectPages<T extends { id: number }>(load: (page: number) => Promise<Page<T>>) {
+async function collectPages<T extends { id: number }>(load: (page: number, maxId?: number) => Promise<Page<T>>) {
   const first = await load(1);
   const { totalPages, totalItems } = first.pagination;
+  const maxId = first.snapshotMaxId ?? undefined;
   const items = [...first.items];
   const changed = () => new ApiError(409, "Os dados mudaram durante a emissão. Tente novamente.");
 
   for (let page = 2; page <= totalPages; page++) {
-    const next = await load(page);
+    const next = await load(page, maxId);
     if (next.pagination.page !== page || next.pagination.totalItems !== totalItems) throw changed();
     items.push(...next.items);
   }
@@ -38,7 +39,12 @@ async function collectPages<T extends { id: number }>(load: (page: number) => Pr
 
 export async function loadReport(type: ReportType, dates: ReportDates, signal: AbortSignal): Promise<ReportData> {
   if (type === "transactions") {
-    const purchases = await collectPages((page) => searchPurchases({ ...dates, page, pageSize }, signal));
+    const purchases = await collectPages((page, maxId) => searchPurchases({
+      ...dates,
+      page,
+      pageSize,
+      ...(maxId !== undefined ? { maxId } : {}),
+    }, signal));
     return {
       columns: [
         { label: "Referência", width: 79 },
@@ -55,7 +61,13 @@ export async function loadReport(type: ReportType, dates: ReportDates, signal: A
     };
   }
 
-  const groups = await collectPages((page) => getPurchaseBreakdown({ ...dates, groupBy: type, page, pageSize }, signal));
+  const groups = await collectPages((page, maxId) => getPurchaseBreakdown({
+    ...dates,
+    groupBy: type,
+    page,
+    pageSize,
+    ...(maxId !== undefined ? { maxId } : {}),
+  }, signal));
   return {
     columns: [
       { label: type === "customer" ? "Cliente" : "Produto", width: "*" },

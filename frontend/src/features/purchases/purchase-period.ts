@@ -1,4 +1,5 @@
-import { getPurchaseSummary, type PurchaseFiltersInput } from "@/lib/api/client";
+import { fetchPurchaseTrend, type PurchaseFiltersInput } from "@/lib/api/client";
+import { APP_TIMEZONE } from "@/lib/config";
 
 export type PurchasePeriod = "30d" | "90d" | "12m";
 
@@ -12,9 +13,8 @@ export type PurchaseTrendPoint = PeriodFilters & {
 };
 
 const dayMilliseconds = 24 * 60 * 60 * 1000;
-const groupCount = 6;
 const businessDayFormatter = new Intl.DateTimeFormat("en-CA", {
-  timeZone: "America/Porto_Velho",
+  timeZone: APP_TIMEZONE,
   calendar: "iso8601",
   year: "numeric",
   month: "2-digit",
@@ -57,52 +57,19 @@ export function purchasePeriodFilters(period: PurchasePeriod, now = new Date()):
   return { dateFrom: isoDay(start), dateTo: isoDay(end) };
 }
 
-function rangeForCustomDates(filters: PurchaseFiltersInput, today: Date): CalendarRange {
-  const suppliedStart = filters.dateFrom ? calendarDay(filters.dateFrom) : undefined;
-  const end = filters.dateTo
-    ? calendarDay(filters.dateTo)
-    : new Date(Math.max(today.getTime(), suppliedStart?.getTime() ?? 0));
-
-  return { start: suppliedStart ?? addDays(end, -29), end };
-}
-
-function groupByDays({ start, end }: CalendarRange): CalendarRange[] {
-  const days = (end.getTime() - start.getTime()) / dayMilliseconds + 1;
-  const count = Math.max(0, Math.min(groupCount, days));
-
-  return Array.from({ length: count }, (_, index) => ({
-    start: addDays(start, Math.floor(index * days / count)),
-    end: addDays(start, Math.floor((index + 1) * days / count) - 1),
-  }));
-}
-
-function groupByTwoMonths({ start, end }: CalendarRange): CalendarRange[] {
-  return Array.from({ length: groupCount }, (_, index) => ({
-    start: monthStart(start, index * 2),
-    end: index === groupCount - 1 ? end : addDays(monthStart(start, (index + 1) * 2), -1),
-  }));
+export function formatTrendLabel(dateTo: string, period: PurchasePeriod | null): string {
+  const formatter = period === "12m" ? shortMonth : shortDay;
+  return formatter.format(calendarDay(dateTo)).replace(/\.$/, "");
 }
 
 export async function getPurchaseTrend(
   { period, ...filters }: PurchaseFiltersInput & { period: PurchasePeriod | null },
   signal: AbortSignal,
 ): Promise<PurchaseTrendPoint[]> {
-  const today = businessDay(new Date());
-  const end = filters.dateTo ? calendarDay(filters.dateTo) : today;
-  const range = period ? rangeForPeriod(period, end) : rangeForCustomDates(filters, today);
-  const groups = period === "12m" ? groupByTwoMonths(range) : groupByDays(range);
-  const formatter = period === "12m" ? shortMonth : shortDay;
+  const response = await fetchPurchaseTrend({ ...filters, period: period ?? "custom" }, signal);
 
-  return Promise.all(groups.map(async ({ start, end }) => {
-    const dateFrom = isoDay(start);
-    const dateTo = isoDay(end);
-    const label = formatter.format(end).replace(/\.$/, "");
-    const effectiveFrom = filters.dateFrom && filters.dateFrom > dateFrom ? filters.dateFrom : dateFrom;
-    const effectiveTo = filters.dateTo && filters.dateTo < dateTo ? filters.dateTo : dateTo;
-
-    if (effectiveFrom > effectiveTo) return { dateFrom, dateTo, label, grossCents: 0, discountCents: 0 };
-
-    const summary = await getPurchaseSummary({ ...filters, dateFrom: effectiveFrom, dateTo: effectiveTo }, signal);
-    return { dateFrom, dateTo, label, grossCents: summary.productTotalCents, discountCents: summary.discountTotalCents };
+  return response.points.map((point) => ({
+    ...point,
+    label: formatTrendLabel(point.dateTo, period),
   }));
 }

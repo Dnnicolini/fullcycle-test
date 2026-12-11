@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import { Brand } from "@/components/brand";
 import { LoginForm } from "@/features/auth/login-form";
+import "@/features/auth/login.css";
 
 export const metadata: Metadata = { title: "Entrar" };
 

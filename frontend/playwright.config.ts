@@ -10,7 +10,10 @@ export default defineConfig({
   webServer: {
     command: `npm run dev -- --hostname 127.0.0.1 --port ${port}`,
     url: baseURL,
-    env: { NEXT_TELEMETRY_DISABLED: "1" },
+    env: {
+      NEXT_TELEMETRY_DISABLED: "1",
+      ARCTRON_CLIENT_ONLY_SESSION: "1",
+    },
     timeout: 60_000,
   },
 });

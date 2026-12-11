@@ -1,6 +1,7 @@
 import { FunnelSimpleIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { useState, type FormEvent } from "react";
 import type { PurchaseFiltersInput } from "@/lib/api/client";
+import { MAX_CENTS } from "@/lib/config";
 
 const emptyDraft = {
   reference: "",
@@ -14,16 +15,17 @@ const emptyDraft = {
 };
 
 const fields = [
-  { key: "reference", label: "Referência", placeholder: "woo:12", icon: true },
-  { key: "customerName", label: "Nome do cliente" },
-  { key: "customerEmail", label: "E-mail do cliente", type: "email" },
-  { key: "customerCpf", label: "CPF do cliente", inputMode: "numeric", placeholder: "Só números" },
-  { key: "dateFrom", label: "Data inicial", type: "date" },
-  { key: "dateTo", label: "Data final", type: "date" },
-  { key: "minimum", label: "Valor mínimo", inputMode: "decimal", placeholder: "R$ 0,00" },
-  { key: "maximum", label: "Valor máximo", inputMode: "decimal", placeholder: "R$ 0,00" },
+  { key: "reference", apiField: "reference", label: "Referência", placeholder: "woo:12", icon: true },
+  { key: "customerName", apiField: "customerName", label: "Nome do cliente" },
+  { key: "customerEmail", apiField: "customerEmail", label: "E-mail do cliente", type: "email" },
+  { key: "customerCpf", apiField: "customerCpf", label: "CPF do cliente", inputMode: "numeric", placeholder: "Só números" },
+  { key: "dateFrom", apiField: "dateFrom", label: "Data inicial", type: "date" },
+  { key: "dateTo", apiField: "dateTo", label: "Data final", type: "date" },
+  { key: "minimum", apiField: "minTotalCents", label: "Valor mínimo", inputMode: "decimal", placeholder: "R$ 0,00" },
+  { key: "maximum", apiField: "maxTotalCents", label: "Valor máximo", inputMode: "decimal", placeholder: "R$ 0,00" },
 ] as const satisfies readonly {
   key: keyof typeof emptyDraft;
+  apiField: string;
   label: string;
   type?: "email" | "date";
   inputMode?: "numeric" | "decimal";
@@ -49,8 +51,26 @@ function amountInReais(cents?: number) {
   return cents === undefined ? "" : (cents / 100).toFixed(2).replace(".", ",");
 }
 
-export function PurchaseFilters({ initialFilters, onApply }: {
+function isValidCpf(input: string): boolean {
+  const trimmed = input.trim();
+  if (!/^(?:\d{11}|\d{3}\.\d{3}\.\d{3}-\d{2})$/.test(trimmed)) return false;
+  const digits = trimmed.replaceAll(".", "").replaceAll("-", "");
+  if (digits === digits[0].repeat(11)) return false;
+
+  for (let length = 9; length < 11; length++) {
+    let sum = 0;
+    for (let position = 0; position < length; position++) {
+      sum += Number(digits[position]) * (length + 1 - position);
+    }
+    if (Number(digits[length]) !== ((sum * 10) % 11) % 10) return false;
+  }
+
+  return true;
+}
+
+export function PurchaseFilters({ initialFilters, serverErrors, onApply }: {
   initialFilters: PurchaseFiltersInput;
+  serverErrors?: Record<string, string>;
   onApply: (filters: PurchaseFiltersInput) => void;
 }) {
   const [draft, setDraft] = useState(() => ({
@@ -71,8 +91,16 @@ export function PurchaseFilters({ initialFilters, onApply }: {
     const minimum = centsFromInput(draft.minimum);
     const maximum = centsFromInput(draft.maximum);
 
+    if (draft.customerCpf.trim() !== "" && !isValidCpf(draft.customerCpf)) {
+      setError("Informe um CPF válido.");
+      return;
+    }
     if (Number.isNaN(minimum) || Number.isNaN(maximum)) {
       setError("Informe valores em reais, com até duas casas decimais.");
+      return;
+    }
+    if ((minimum !== undefined && minimum > MAX_CENTS) || (maximum !== undefined && maximum > MAX_CENTS)) {
+      setError("O valor informado excede o limite permitido.");
       return;
     }
     if (minimum !== undefined && maximum !== undefined && minimum > maximum) {
@@ -106,25 +134,32 @@ export function PurchaseFilters({ initialFilters, onApply }: {
   return (
     <form className="filter-panel data-panel" onSubmit={apply} aria-label="Filtros de compras" autoComplete="off">
       <div className="filter-grid">
-        {fields.map((field) => (
-          <div className="form-field" key={field.key}>
-            <label htmlFor={`filter-${field.key}`}>{field.label}</label>
-            <div className={"icon" in field ? "input-with-icon" : undefined}>
-              {"icon" in field && <MagnifyingGlassIcon aria-hidden="true" />}
-              <input
-                id={`filter-${field.key}`}
-                type={"type" in field ? field.type : "text"}
-                inputMode={"inputMode" in field ? field.inputMode : undefined}
-                placeholder={"placeholder" in field ? field.placeholder : undefined}
-                value={draft[field.key]}
-                onChange={(event) => {
-                  const value = event.currentTarget.value;
-                  setDraft((current) => ({ ...current, [field.key]: value }));
-                }}
-              />
+        {fields.map((field) => {
+          const fieldError = serverErrors?.[field.apiField];
+          const errorId = fieldError ? `filter-${field.key}-error` : undefined;
+          return (
+            <div className="form-field" key={field.key}>
+              <label htmlFor={`filter-${field.key}`}>{field.label}</label>
+              <div className={"icon" in field ? "input-with-icon" : undefined}>
+                {"icon" in field && <MagnifyingGlassIcon aria-hidden="true" />}
+                <input
+                  id={`filter-${field.key}`}
+                  type={"type" in field ? field.type : "text"}
+                  inputMode={"inputMode" in field ? field.inputMode : undefined}
+                  placeholder={"placeholder" in field ? field.placeholder : undefined}
+                  aria-invalid={fieldError ? true : undefined}
+                  aria-describedby={errorId}
+                  value={draft[field.key]}
+                  onChange={(event) => {
+                    const value = event.currentTarget.value;
+                    setDraft((current) => ({ ...current, [field.key]: value }));
+                  }}
+                />
+              </div>
+              {fieldError && <span id={errorId} className="form-error" role="alert">{fieldError}</span>}
             </div>
-          </div>
-        ))}
+          );
+        })}
       </div>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="filter-actions">

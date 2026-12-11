@@ -9,10 +9,12 @@ export function PurchasesTable({
   data,
   onPageChange,
   onRetry,
+  onSelect,
 }: {
   data: QueryState<SearchResult>;
   onPageChange: (page: number) => void;
   onRetry: () => void;
+  onSelect?: (purchaseId: number) => void;
 }) {
   return (
     <div className="data-panel purchases-panel">
@@ -23,7 +25,20 @@ export function PurchasesTable({
           {data.data.items.length > 0 ? (
             <ResponsivePurchaseTable
               caption="Transações de compra"
-              header={{ label: "Referência", value: (item) => <span className="reference-label">{item.reference}</span> }}
+              header={{
+                label: "Referência",
+                value: (item) => onSelect ? (
+                  <button
+                    type="button"
+                    className="reference-label reference-button"
+                    onClick={() => onSelect(item.id)}
+                  >
+                    {item.reference}
+                  </button>
+                ) : (
+                  <span className="reference-label">{item.reference}</span>
+                ),
+              }}
               columns={[
                 { label: "Cliente", subtitle: true, value: (item) => item.customerName },
                 { label: "Data", value: (item) => <time dateTime={item.purchasedAt}>{formatDate(item.purchasedAt)}</time> },

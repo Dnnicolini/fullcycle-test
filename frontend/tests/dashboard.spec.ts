@@ -4,10 +4,12 @@ import type {
   BreakdownRequest,
   BreakdownResult,
   IntegrationStatus,
+  PurchaseDetail,
   PurchaseQueueStatus,
   PurchaseSummary,
   SearchRequest,
   SearchResult,
+  TrendResult,
 } from "../src/lib/api/client";
 
 const reference = "woo:12";
@@ -30,23 +32,41 @@ const summary: PurchaseSummary = {
   productTotalCents: 4500,
   productAverageCents: 2250,
 };
+const defaultTrend: TrendResult = {
+  points: [
+    { dateFrom: "2026-11-11", dateTo: "2026-11-15", grossCents: 0, discountCents: 0 },
+    { dateFrom: "2026-11-16", dateTo: "2026-11-20", grossCents: 0, discountCents: 0 },
+    { dateFrom: "2026-11-21", dateTo: "2026-11-25", grossCents: 0, discountCents: 0 },
+    { dateFrom: "2026-11-26", dateTo: "2026-11-30", grossCents: 0, discountCents: 0 },
+    { dateFrom: "2026-12-01", dateTo: "2026-12-05", grossCents: 0, discountCents: 0 },
+    { dateFrom: "2026-12-06", dateTo: "2026-12-10", grossCents: 4500, discountCents: 300 },
+  ],
+};
+const purchaseDetail: PurchaseDetail = {
+  ...purchase,
+  notes: "Produto enviado para o cliente por SEDEX",
+  items: [
+    { name: "Cabo USB-C", quantity: 2, unitPriceCents: 1000, subtotalCents: 2000 },
+    { name: "Suporte de mesa", quantity: 1, unitPriceCents: 500, subtotalCents: 500 },
+  ],
+};
 const emptyIntegrations: IntegrationStatus = {
   webhook: { status: "observed", lastDelivery: null },
   worker: { status: "observed", lastProcessing: null },
 };
 
-function results(items: SearchResult["items"], page = 1, totalPages = 1): SearchResult {
+function results(items: SearchResult["items"], page = 1, totalPages = 1, snapshotMaxId: number | null = items[0]?.id ?? null): SearchResult {
   return {
     items,
     pagination: { page, pageSize: 10, totalItems: totalPages > 1 ? 11 : items.length, totalPages },
-    snapshotMaxId: items[0]?.id ?? null,
+    snapshotMaxId,
   };
 }
 
 async function mockDashboard(page: Page, authenticated = () => true) {
   async function respond(
     route: Route,
-    json: PurchaseSummary | BreakdownResult | SearchResult | PurchaseQueueStatus | IntegrationStatus,
+    json: PurchaseSummary | BreakdownResult | SearchResult | TrendResult | PurchaseDetail | PurchaseQueueStatus | IntegrationStatus,
   ) {
     await (authenticated()
       ? route.fulfill({ json })
@@ -59,7 +79,7 @@ async function mockDashboard(page: Page, authenticated = () => true) {
       ? route.fulfill({ status: 204 })
       : route.fulfill({ status: 401, json: { message: "Sessão inválida." } });
   });
-  await page.route("**/api/dashboard/queue", (route) => {
+  await page.route("**/api/dashboard/queue**", (route) => {
     expect(route.request().method()).toBe("GET");
     return respond(route, { status: "online", pending: 0, failed: 0 });
   });
@@ -69,6 +89,8 @@ async function mockDashboard(page: Page, authenticated = () => true) {
   });
   await page.route("**/api/purchases/search", (route) => respond(route, results([purchase])));
   await page.route("**/api/purchases/summary", (route) => respond(route, summary));
+  await page.route("**/api/purchases/trend", (route) => respond(route, defaultTrend));
+  await page.route(/\/api\/purchases\/[1-9][0-9]*$/, (route) => respond(route, purchaseDetail));
   await page.route("**/api/purchases/breakdown", (route) => {
     const { groupBy, page = 1, pageSize = 4 }: BreakdownRequest = route.request().postDataJSON();
     const name = groupBy === "customer" ? purchase.customerName : "Produto de teste";
@@ -76,7 +98,7 @@ async function mockDashboard(page: Page, authenticated = () => true) {
     return respond(route, {
       items: [{ id: 1, name, purchaseCount: 2, totalCents: 4200, averageCents: 2100 }],
       pagination: { page, pageSize, totalItems: 1, totalPages: 1 },
-      snapshotMaxId: purchase.id,
+      snapshotMaxId: 12,
     });
   });
 }
@@ -144,6 +166,59 @@ test("aplica CPF e valor no corpo e mantém os filtros ao paginar", async ({ pag
   await expect(page.getByRole("table", { name: "Transações de compra" })).not.toContainText(cpf);
 });
 
+test("abre modal de detalhes com itens e observações ao clicar na referência", async ({ page }) => {
+  await mockDashboard(page);
+  await page.goto("/transacoes");
+  await page.getByRole("button", { name: reference }).click();
+
+  const dialog = page.getByRole("dialog", { name: reference });
+  await expect(dialog).toBeVisible();
+  await expect(dialog.getByText("Cabo USB-C")).toBeVisible();
+  await expect(dialog.getByText("Suporte de mesa")).toBeVisible();
+  await expect(dialog.getByText("Produto enviado para o cliente por SEDEX")).toBeVisible();
+
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+});
+
+test("navega da aba Clientes para Transações já filtrada pelo cliente", async ({ page }) => {
+  await mockDashboard(page);
+  await page.goto("/clientes");
+  const filteredSearch = page.waitForRequest(
+    (request) => request.url().endsWith("/api/purchases/search")
+      && request.postDataJSON().customerName === purchase.customerName
+      && request.postDataJSON().pageSize === 10,
+  );
+  await page.getByRole("button", { name: purchase.customerName }).click();
+  expect((await filteredSearch).postDataJSON()).toMatchObject({ customerName: purchase.customerName, page: 1 });
+  await expect(page).toHaveURL(/\/transacoes$/);
+  await expect(page.getByLabel("Nome do cliente")).toHaveValue(purchase.customerName);
+});
+
+test("exibe erros por campo retornados pela API em 422", async ({ page }) => {
+  await mockDashboard(page);
+  await page.route("**/api/purchases/search", (route) => {
+    const request: SearchRequest = route.request().postDataJSON();
+    if (request.reference === "invalida") {
+      return route.fulfill({
+        status: 422,
+        json: {
+          message: "Revise os campos informados.",
+          errors: { reference: "Referência em formato inválido." },
+        },
+      });
+    }
+    return route.fulfill({ json: results([purchase]) });
+  });
+
+  await page.goto("/transacoes");
+  await expect(page.getByRole("rowheader", { name: reference })).toBeVisible();
+  await page.getByLabel("Referência", { exact: true }).fill("invalida");
+  await page.getByRole("button", { name: "Aplicar filtros" }).click();
+  await expect(page.getByLabel("Referência", { exact: true })).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByText("Referência em formato inválido.").first()).toBeVisible();
+});
+
 test("exibe carregamento, permite tentar novamente e representa resultado vazio", async ({ page }) => {
   await mockDashboard(page);
   let releaseFirstRequest!: () => void;
@@ -205,23 +280,18 @@ test("cancela uma consulta anterior quando novos filtros são aplicados", async 
   }
 });
 
-test("mostra valores por intervalo e aplica os períodos ao resumo", async ({ page }) => {
-  const emptySummary: PurchaseSummary = {
-    purchaseCount: 0,
-    totalCents: 0,
-    averageCents: null,
-    discountTotalCents: 0,
-    discountAverageCents: null,
-    productTotalCents: 0,
-    productAverageCents: null,
-  };
+test("carrega evolução em uma única requisição de tendência e aplica os períodos", async ({ page }) => {
   await page.clock.setFixedTime(new Date("2026-12-10T16:00:00Z"));
   await mockDashboard(page);
+  let summaryCalls = 0;
+  let trendCalls = 0;
   await page.route("**/api/purchases/summary", (route) => {
-    const request: SearchRequest = route.request().postDataJSON();
-    const includesLatest = request.dateFrom && request.dateTo
-      && request.dateFrom <= "2026-12-10" && request.dateTo >= "2026-12-10";
-    return route.fulfill({ json: includesLatest ? summary : emptySummary });
+    summaryCalls++;
+    return route.fulfill({ json: summary });
+  });
+  await page.route("**/api/purchases/trend", (route) => {
+    trendCalls++;
+    return route.fulfill({ json: defaultTrend });
   });
 
   await page.goto("/");
@@ -230,6 +300,8 @@ test("mostra valores por intervalo e aplica os períodos ao resumo", async ({ pa
   await expect(totals.getByRole("row")).toHaveCount(7);
   await expect(totals.getByRole("row").last()).toContainText("R$ 45,00");
   await expect(totals.getByRole("row").last()).toContainText("R$ 3,00");
+  expect(trendCalls).toBeGreaterThanOrEqual(1);
+  expect(summaryCalls).toBe(trendCalls);
   await expect(chart.locator(".trend-bar-gross").last()).toHaveCSS("height", /^[1-9]/);
   await expect(chart.locator(".trend-bar-gross").first()).toHaveCSS("height", "0px");
   const firstInterval = chart.getByRole("button", { name: "11/11/2026 a 15/11/2026" });
@@ -237,11 +309,12 @@ test("mostra valores por intervalo e aplica os períodos ao resumo", async ({ pa
   await expect(firstInterval).toHaveAttribute("aria-pressed", "true");
   await expect(chart.getByRole("definition").filter({ hasText: "R$ 0,00" })).toHaveCount(2);
 
-  const changePeriod = page.waitForRequest((request) => request.url().endsWith("/api/purchases/summary")
+  const changePeriod = page.waitForRequest((request) => request.url().endsWith("/api/purchases/trend")
+    && request.postDataJSON().period === "90d"
     && request.postDataJSON().dateFrom === "2026-09-12"
     && request.postDataJSON().dateTo === "2026-12-10");
   await page.getByRole("button", { name: "90 dias" }).click();
-  expect((await changePeriod).postDataJSON()).toMatchObject({ dateTo: "2026-12-10" });
+  expect((await changePeriod).postDataJSON()).toMatchObject({ period: "90d", dateTo: "2026-12-10" });
   await expect(page.getByRole("button", { name: "90 dias" })).toHaveAttribute("aria-pressed", "true");
 
   await expect(page).toHaveURL(/\/$/);
@@ -255,7 +328,7 @@ test("mostra a fila WooCommerce e recupera a conexão sem recarregar o gráfico"
     summaryRequests++;
     return route.fallback();
   });
-  await page.route("**/api/dashboard/queue", (route) => route.fulfill({
+  await page.route("**/api/dashboard/queue**", (route) => route.fulfill({
     json: (connected
       ? { status: "online", pending: 3, failed: 1 }
       : { status: "offline", pending: null, failed: null }) satisfies PurchaseQueueStatus,
@@ -289,7 +362,7 @@ test("atualiza os diagnósticos na aba Integrações quando o RabbitMQ fica indi
     expect(route.request().method()).toBe("GET");
     return route.fulfill({ json: integrations });
   });
-  await page.route("**/api/dashboard/queue", (route) => route.fulfill({ json: queueStatus }));
+  await page.route("**/api/dashboard/queue**", (route) => route.fulfill({ json: queueStatus }));
 
   await page.goto("/");
   const menuLink = page.getByRole("link", { name: "Integrações", exact: true });
@@ -313,8 +386,8 @@ test("atualiza os diagnósticos na aba Integrações quando o RabbitMQ fica indi
 
   const laterDelivery = "2026-12-10T17:50:00Z";
   integrations = {
-    ...integrations,
     webhook: { status: "observed", lastDelivery: { occurredAt: laterDelivery, outcome: "publish_failed" } },
+    worker: { status: "observed", lastProcessing: { occurredAt: laterDelivery, outcome: "cancelled" } },
   };
   queueStatus = { status: "offline", pending: null, failed: null };
   await page.getByRole("button", { name: "Atualizar", exact: true }).click();
@@ -323,7 +396,7 @@ test("atualiza os diagnósticos na aba Integrações quando o RabbitMQ fica indi
   await expect(queue.getByText("Aguardando", { exact: true })).toHaveCount(0);
   await expect(webhook.getByText("Falha ao publicar", { exact: true })).toBeVisible();
   await expect(webhook.locator("time")).toHaveAttribute("datetime", laterDelivery);
-  await expect(worker.getByText("Compra registrada", { exact: true })).toBeVisible();
+  await expect(worker.getByText("Compra cancelada", { exact: true })).toBeVisible();
 });
 
 test("abre Integrações no mobile com fila zerada e sem entregas registradas", async ({ page }) => {
@@ -424,7 +497,7 @@ for (const width of [320, 768]) {
   });
 }
 
-test("emite em PDF o relatório de transações com todas as páginas do período", async ({ page }) => {
+test("emite em PDF o relatório de transações com snapshot maxId nas páginas seguintes", async ({ page }) => {
   await mockDashboard(page);
   const requests: SearchRequest[] = [];
   await page.route("**/api/purchases/search", (route) => {
@@ -440,7 +513,11 @@ test("emite em PDF o relatório de transações com todas as páginas do períod
       }))
       : [{ ...secondPurchase, id: 101, reference: "woo:101" }];
     return route.fulfill({
-      json: { items, pagination: { page: pageNumber, pageSize: 100, totalItems: 101, totalPages: 2 } },
+      json: {
+        items,
+        pagination: { page: pageNumber, pageSize: 100, totalItems: 101, totalPages: 2 },
+        snapshotMaxId: 101,
+      },
     });
   });
 
@@ -458,12 +535,10 @@ test("emite em PDF o relatório de transações com todas as páginas do períod
   expect(download.suggestedFilename()).toMatch(/\.pdf$/i);
   const data = await readFile(await download.path());
   expect(data.subarray(0, 5).toString("ascii")).toBe("%PDF-");
-  expect(requests).toEqual([1, 2].map((pageNumber) => ({
-    dateFrom: "2026-12-01",
-    dateTo: "2026-12-10",
-    page: pageNumber,
-    pageSize: 100,
-  })));
+  expect(requests).toEqual([
+    { dateFrom: "2026-12-01", dateTo: "2026-12-10", page: 1, pageSize: 100 },
+    { dateFrom: "2026-12-01", dateTo: "2026-12-10", page: 2, pageSize: 100, maxId: 101 },
+  ]);
 });
 
 for (const { label, groupBy } of [

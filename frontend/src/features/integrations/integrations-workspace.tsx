@@ -1,17 +1,19 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { CheckCircleIcon, GearSixIcon, GraphIcon, StackIcon, type Icon } from "@phosphor-icons/react";
 import { useDashboardControls } from "@/features/dashboard/dashboard-shell";
 import { formatCount } from "@/features/purchases/format";
 import { PanelFeedback } from "@/features/purchases/panel-feedback";
 import { useRemoteQuery, type QueryState } from "@/features/purchases/use-remote-query";
 import { getIntegrationStatus, getPurchaseQueueStatus, type IntegrationStatus, type PurchaseQueueStatus } from "@/lib/api/client";
+import { APP_TIMEZONE } from "@/lib/config";
+import "./integrations.css";
 
 const activityTime = new Intl.DateTimeFormat("pt-BR", {
   dateStyle: "short",
   timeStyle: "short",
-  timeZone: "America/Porto_Velho",
+  timeZone: APP_TIMEZONE,
 });
 
 const webhookOutcomes = {
@@ -20,6 +22,12 @@ const webhookOutcomes = {
   invalid_order: { label: "Pedido inválido", tone: "warning" },
   publish_failed: { label: "Falha ao publicar", tone: "error" },
 } satisfies Record<NonNullable<IntegrationStatus["webhook"]["lastDelivery"]>["outcome"], { label: string; tone: string }>;
+
+const workerOutcomes = {
+  created: "Compra registrada",
+  duplicate: "Compra já registrada",
+  cancelled: "Compra cancelada",
+} satisfies Record<NonNullable<IntegrationStatus["worker"]["lastProcessing"]>["outcome"], string>;
 
 function IntegrationTitle({ id, title, subtitle, icon: Icon }: {
   id: string;
@@ -113,7 +121,7 @@ function ProcessingPanel({ activity }: { activity: QueryState<IntegrationStatus>
       )}
       {worker?.status === "observed" && (processing ? (
         <div className="processing-result">
-          <span><CheckCircleIcon aria-hidden="true" />{processing.outcome === "created" ? "Compra registrada" : "Compra já registrada"}</span>
+          <span><CheckCircleIcon aria-hidden="true" />{workerOutcomes[processing.outcome]}</span>
           <ActivityTime occurredAt={processing.occurredAt} />
         </div>
       ) : <p className="integration-note" role="status">Nenhum processamento registrado.</p>)}
@@ -122,11 +130,15 @@ function ProcessingPanel({ activity }: { activity: QueryState<IntegrationStatus>
 }
 
 export function IntegrationsWorkspace() {
-  const { revision, onUnauthorized } = useDashboardControls();
+  const { revisions, onUnauthorized } = useDashboardControls();
   const [activityRetries, setActivityRetries] = useState(0);
   const [queueRetries, setQueueRetries] = useState(0);
-  const activity = useRemoteQuery(getIntegrationStatus, null, revision + activityRetries, onUnauthorized);
-  const queue = useRemoteQuery(getPurchaseQueueStatus, null, revision + queueRetries, onUnauthorized);
+  const queueInput = useMemo(
+    () => (revisions.queue > 0 || queueRetries > 0 ? { fresh: true } : null),
+    [revisions.queue, queueRetries],
+  );
+  const activity = useRemoteQuery("integrations:activity", getIntegrationStatus, null, revisions.integrations + activityRetries, onUnauthorized);
+  const queue = useRemoteQuery("queue:status", getPurchaseQueueStatus, queueInput, revisions.queue + queueRetries, onUnauthorized);
 
   return (
     <div className="integration-grid">

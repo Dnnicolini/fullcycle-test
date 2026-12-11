@@ -64,13 +64,14 @@ export function PurchaseMetrics({ data, onRetry }: {
   );
 }
 
-export function BreakdownPanel({ id, title, entity, data, onPageChange, onRetry }: {
+export function BreakdownPanel({ id, title, entity, data, onPageChange, onRetry, onSelectEntity }: {
   id: string;
   title: string;
   entity: "Cliente" | "Produto";
   data: QueryState<BreakdownResult>;
   onPageChange: (page: number) => void;
   onRetry: () => void;
+  onSelectEntity?: (name: string) => void;
 }) {
   const entityKey = entity.toLocaleLowerCase("pt-BR");
 
@@ -86,7 +87,18 @@ export function BreakdownPanel({ id, title, entity, data, onPageChange, onRetry 
           {data.data.items.length > 0 ? (
             <ResponsivePurchaseTable
               caption={`Totais por ${entityKey}`}
-              header={{ label: entity, value: (item) => item.name }}
+              header={{
+                label: entity,
+                value: (item) => onSelectEntity ? (
+                  <button
+                    type="button"
+                    className="entity-link-button"
+                    onClick={() => onSelectEntity(item.name)}
+                  >
+                    {item.name}
+                  </button>
+                ) : item.name,
+              }}
               columns={[
                 { label: "Compras", numeric: true, value: (item) => formatCount(item.purchaseCount) },
                 { label: "Total", numeric: true, value: (item) => formatCents(item.totalCents) },

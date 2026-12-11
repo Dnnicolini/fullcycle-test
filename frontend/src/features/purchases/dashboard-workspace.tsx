@@ -4,6 +4,7 @@ import { useMemo, useState } from "react";
 import { useDashboardControls } from "@/features/dashboard/dashboard-shell";
 import { PeriodSelector } from "@/features/dashboard/period-selector";
 import { getPurchaseQueueStatus, getPurchaseSummary, searchPurchases } from "@/lib/api/client";
+import { PurchaseDetailModal } from "./purchase-detail-modal";
 import { PurchaseMetrics } from "./purchase-overview";
 import { getPurchaseTrend, purchasePeriodFilters, type PurchasePeriod } from "./purchase-period";
 import { PurchaseQueue } from "./purchase-queue";
@@ -12,17 +13,20 @@ import { RecentPurchases } from "./recent-purchases";
 import { useRemoteQuery } from "./use-remote-query";
 
 export function DashboardWorkspace() {
-  const { revision, refresh, onUnauthorized, clearQuickReference } = useDashboardControls();
+  const { revisions, refresh, onUnauthorized, clearQuickReference } = useDashboardControls();
   const [period, setPeriod] = useState<PurchasePeriod>("30d");
   const [queueRetries, setQueueRetries] = useState(0);
+  const [selectedId, setSelectedId] = useState<number | null>(null);
   const { dateFrom, dateTo } = purchasePeriodFilters(period);
   const filters = useMemo(() => ({ dateFrom, dateTo }), [dateFrom, dateTo]);
   const trend = useMemo(() => ({ ...filters, period }), [filters, period]);
   const recent = useMemo(() => ({ ...filters, page: 1, pageSize: 4 }), [filters]);
-  const summaryResult = useRemoteQuery(getPurchaseSummary, filters, revision, onUnauthorized);
-  const trendResult = useRemoteQuery(getPurchaseTrend, trend, revision, onUnauthorized);
-  const recentResult = useRemoteQuery(searchPurchases, recent, revision, onUnauthorized);
-  const queueResult = useRemoteQuery(getPurchaseQueueStatus, null, revision + queueRetries, onUnauthorized);
+  const queueInput = useMemo(() => (queueRetries > 0 ? { fresh: true } : null), [queueRetries]);
+
+  const summaryResult = useRemoteQuery("purchases:summary", getPurchaseSummary, filters, revisions.purchases, onUnauthorized);
+  const trendResult = useRemoteQuery("purchases:trend", getPurchaseTrend, trend, revisions.purchases, onUnauthorized);
+  const recentResult = useRemoteQuery("purchases:recent", searchPurchases, recent, revisions.purchases, onUnauthorized);
+  const queueResult = useRemoteQuery("queue:status", getPurchaseQueueStatus, queueInput, revisions.queue + queueRetries, onUnauthorized);
 
   return (
     <>
@@ -33,14 +37,20 @@ export function DashboardWorkspace() {
         </div>
         <PeriodSelector period={period} onChange={setPeriod} />
       </header>
-      <PurchaseMetrics data={summaryResult} onRetry={refresh} />
+      <PurchaseMetrics data={summaryResult} onRetry={() => refresh("purchases")} />
       <div className="analysis-grid">
-        <PurchaseTrend data={trendResult} onRetry={refresh} />
+        <PurchaseTrend data={trendResult} onRetry={() => refresh("purchases")} />
         <div className="analysis-secondary">
-          <RecentPurchases data={recentResult} onRetry={refresh} onViewAll={clearQuickReference} />
+          <RecentPurchases
+            data={recentResult}
+            onRetry={() => refresh("purchases")}
+            onViewAll={clearQuickReference}
+            onSelect={setSelectedId}
+          />
           <PurchaseQueue data={queueResult} onRetry={() => setQueueRetries((count) => count + 1)} />
         </div>
       </div>
+      <PurchaseDetailModal purchaseId={selectedId} onClose={() => setSelectedId(null)} />
     </>
   );
 }

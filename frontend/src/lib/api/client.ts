@@ -11,6 +11,7 @@ type JsonResponse<Route extends keyof paths> = paths[Route]["post"] extends {
 type SearchRoute = "/api/purchases/search";
 type SummaryRoute = "/api/purchases/summary";
 type BreakdownRoute = "/api/purchases/breakdown";
+type TrendRoute = "/api/purchases/trend";
 
 export type SearchRequest = JsonRequest<SearchRoute>;
 export type SearchResult = JsonResponse<SearchRoute>;
@@ -19,12 +20,18 @@ export type PurchaseSummary = JsonResponse<SummaryRoute>;
 export type BreakdownRequest = JsonRequest<BreakdownRoute>;
 export type BreakdownResult = JsonResponse<BreakdownRoute>;
 export type BreakdownGroup = BreakdownRequest["groupBy"];
+export type TrendRequest = JsonRequest<TrendRoute>;
+export type TrendResult = JsonResponse<TrendRoute>;
 export type LoginInput = JsonRequest<"/api/dashboard/login">;
 export type PurchaseQueueStatus = paths["/api/dashboard/queue"]["get"]["responses"][200]["content"]["application/json"];
 export type IntegrationStatus = paths["/api/dashboard/integrations"]["get"]["responses"][200]["content"]["application/json"];
-
+export type PurchaseDetail = paths["/api/purchases/{id}"]["get"]["responses"][200]["content"]["application/json"];
 export class ApiError extends Error {
-  constructor(public readonly status: number, message: string) {
+  constructor(
+    public readonly status: number,
+    message: string,
+    public readonly errors: Record<string, string> = {},
+  ) {
     super(message);
   }
 }
@@ -34,24 +41,44 @@ export function isUnauthorized(error: unknown) {
 }
 
 export function errorMessage(error: unknown) {
-  return error instanceof ApiError
-    ? error.message
-    : "Não foi possível conectar ao painel. Tente novamente.";
+  if (error instanceof ApiError) {
+    const details = Object.values(error.errors);
+    if (details.length > 0) {
+      return `${error.message} ${details.join(" ")}`;
+    }
+    return error.message;
+  }
+
+  return "Não foi possível conectar ao painel. Tente novamente.";
 }
 
-async function readError(response: Response) {
+export function fieldErrors(error: unknown): Record<string, string> {
+  return error instanceof ApiError ? error.errors : {};
+}
+
+async function readError(response: Response): Promise<{ message: string; errors: Record<string, string> }> {
   const body: unknown = await response.json().catch(() => null);
 
   if (typeof body === "object" && body !== null && "message" in body && typeof body.message === "string") {
-    return body.message;
+    const parsedErrors: Record<string, string> = {};
+    if ("errors" in body && typeof body.errors === "object" && body.errors !== null) {
+      for (const [key, value] of Object.entries(body.errors)) {
+        if (typeof value === "string") {
+          parsedErrors[key] = value;
+        }
+      }
+    }
+    return { message: body.message, errors: parsedErrors };
   }
 
-  return response.status === 429
+  const fallback = response.status === 429
     ? "Muitas tentativas. Aguarde um momento e tente novamente."
     : "Não foi possível concluir a solicitação. Tente novamente.";
+
+  return { message: fallback, errors: {} };
 }
 
-async function post(route: keyof paths, body: unknown, signal?: AbortSignal) {
+async function post(route: string, body: unknown, signal?: AbortSignal) {
   const response = await fetch(route, {
     method: "POST",
     credentials: "same-origin",
@@ -62,13 +89,14 @@ async function post(route: keyof paths, body: unknown, signal?: AbortSignal) {
   });
 
   if (!response.ok) {
-    throw new ApiError(response.status, await readError(response));
+    const { message, errors } = await readError(response);
+    throw new ApiError(response.status, message, errors);
   }
 
   return response;
 }
 
-async function postJson<Route extends SearchRoute | SummaryRoute | BreakdownRoute>(
+async function postJson<Route extends SearchRoute | SummaryRoute | BreakdownRoute | TrendRoute>(
   route: Route,
   body: JsonRequest<Route>,
   signal: AbortSignal,
@@ -89,18 +117,25 @@ export function getPurchaseBreakdown(filters: BreakdownRequest, signal: AbortSig
   return postJson("/api/purchases/breakdown", filters, signal);
 }
 
+export function fetchPurchaseTrend(filters: TrendRequest, signal: AbortSignal) {
+  return postJson("/api/purchases/trend", filters, signal);
+}
+
 export async function login(input: LoginInput) {
   await post("/api/dashboard/login", input);
 }
 
-async function get(route: "/api/dashboard/session" | "/api/dashboard/queue" | "/api/dashboard/integrations", signal: AbortSignal) {
+async function get(route: string, signal: AbortSignal) {
   const response = await fetch(route, {
     credentials: "same-origin",
     cache: "no-store",
     headers: { Accept: "application/json" },
     signal,
   });
-  if (!response.ok) throw new ApiError(response.status, await readError(response));
+  if (!response.ok) {
+    const { message, errors } = await readError(response);
+    throw new ApiError(response.status, message, errors);
+  }
   return response;
 }
 
@@ -108,13 +143,22 @@ export async function checkDashboardSession(_input: null, signal: AbortSignal) {
   await get("/api/dashboard/session", signal);
 }
 
-export async function getPurchaseQueueStatus(_input: null, signal: AbortSignal): Promise<PurchaseQueueStatus> {
-  const response = await get("/api/dashboard/queue", signal);
+export async function getPurchaseQueueStatus(
+  input: { fresh?: boolean } | null,
+  signal: AbortSignal,
+): Promise<PurchaseQueueStatus> {
+  const route = input?.fresh ? "/api/dashboard/queue?fresh=1" : "/api/dashboard/queue";
+  const response = await get(route, signal);
   return response.json();
 }
 
 export async function getIntegrationStatus(_input: null, signal: AbortSignal): Promise<IntegrationStatus> {
   const response = await get("/api/dashboard/integrations", signal);
+  return response.json();
+}
+
+export async function getPurchaseDetail(id: number, signal: AbortSignal): Promise<PurchaseDetail> {
+  const response = await get(`/api/purchases/${id}`, signal);
   return response.json();
 }
 

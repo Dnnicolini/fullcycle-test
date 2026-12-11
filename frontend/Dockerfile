@@ -1,16 +1,30 @@
-FROM node:24-bookworm-slim
+FROM node:24-bookworm-slim AS deps
 
 WORKDIR /app
 COPY package.json package-lock.json ./
 RUN npm ci
+
+FROM node:24-bookworm-slim AS builder
+
+WORKDIR /app
+COPY --from=deps /app/node_modules ./node_modules
 COPY . .
-
+ARG NEXT_PUBLIC_APP_TIMEZONE=America/Porto_Velho
 ENV NEXT_TELEMETRY_DISABLED=1
-ARG API_INTERNAL_URL=http://api
-ENV API_INTERNAL_URL=$API_INTERNAL_URL
-RUN npm run build && chown -R node:node .next
+RUN npm run build
 
+FROM node:24-bookworm-slim AS runtime
+
+WORKDIR /app
 ENV NODE_ENV=production
-USER node
+ENV NEXT_TELEMETRY_DISABLED=1
+ENV HOSTNAME=0.0.0.0
+ENV PORT=3000
 
-CMD ["npm", "run", "start", "--", "--hostname", "0.0.0.0"]
+COPY --from=builder --chown=node:node /app/.next/standalone ./
+COPY --from=builder --chown=node:node /app/.next/static ./.next/static
+
+USER node
+EXPOSE 3000
+
+CMD ["node", "server.js"]

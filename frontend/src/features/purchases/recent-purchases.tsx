@@ -5,10 +5,11 @@ import { formatCents, formatCount, formatDate } from "./format";
 import { PanelFeedback } from "./panel-feedback";
 import type { QueryState } from "./use-remote-query";
 
-export function RecentPurchases({ data, onRetry, onViewAll }: {
+export function RecentPurchases({ data, onRetry, onViewAll, onSelect }: {
   data: QueryState<SearchResult>;
   onRetry: () => void;
   onViewAll: () => void;
+  onSelect?: (purchaseId: number) => void;
 }) {
   return (
     <section className="recent-panel data-panel" aria-labelledby="recent-title">
@@ -24,7 +25,17 @@ export function RecentPurchases({ data, onRetry, onViewAll }: {
             {data.data.items.map((item) => (
               <li className="recent-row" key={item.id}>
                 <div>
-                  <div className="recent-reference">{item.reference}</div>
+                  <div className="recent-reference">
+                    {onSelect ? (
+                      <button
+                        type="button"
+                        className="recent-reference-button"
+                        onClick={() => onSelect(item.id)}
+                      >
+                        {item.reference}
+                      </button>
+                    ) : item.reference}
+                  </div>
                   <div className="recent-meta">
                     {item.customerName} · {formatCount(item.itemCount)} {item.itemCount === 1 ? "item" : "itens"}
                   </div>

@@ -1,6 +1,8 @@
+import { APP_TIMEZONE } from "@/lib/config";
+
 const moneyFormatter = new Intl.NumberFormat("pt-BR", { style: "currency", currency: "BRL" });
 const numberFormatter = new Intl.NumberFormat("pt-BR");
-const dateFormatter = new Intl.DateTimeFormat("pt-BR", { timeZone: "America/Porto_Velho" });
+const dateFormatter = new Intl.DateTimeFormat("pt-BR", { timeZone: APP_TIMEZONE });
 
 export function formatCents(cents: number) {
   return moneyFormatter.format(cents / 100);

@@ -1,5 +1,6 @@
 "use client";
 
+import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { useDashboardControls } from "@/features/dashboard/dashboard-shell";
 import { PeriodSelector } from "@/features/dashboard/period-selector";
@@ -14,18 +15,24 @@ const groups = {
 } as const;
 
 export function BreakdownWorkspace({ groupBy }: { groupBy: BreakdownGroup }) {
-  const { revision, refresh, onUnauthorized } = useDashboardControls();
+  const router = useRouter();
+  const { revisions, refresh, onUnauthorized, setQuickFilters } = useDashboardControls();
   const [period, setPeriod] = useState<PurchasePeriod>("30d");
   const [page, setPage] = useState(1);
   const filters = useMemo(() => purchasePeriodFilters(period), [period]);
   const query = useMemo(() => ({ ...filters, groupBy, page, pageSize: 10 }), [filters, groupBy, page]);
-  const data = useRemoteQuery(getPurchaseBreakdown, query, revision, onUnauthorized);
+  const data = useRemoteQuery(`purchases:breakdown:${groupBy}`, getPurchaseBreakdown, query, revisions.purchases, onUnauthorized);
   const { heading, title, entity, id } = groups[groupBy];
 
   function selectPeriod(next: PurchasePeriod) {
     if (next === period) return;
     setPeriod(next);
     setPage(1);
+  }
+
+  function inspectCustomer(customerName: string) {
+    setQuickFilters({ customerName, ...filters });
+    router.push("/transacoes");
   }
 
   return (
@@ -40,7 +47,8 @@ export function BreakdownWorkspace({ groupBy }: { groupBy: BreakdownGroup }) {
         entity={entity}
         data={data}
         onPageChange={setPage}
-        onRetry={refresh}
+        onRetry={() => refresh("purchases")}
+        onSelectEntity={groupBy === "customer" ? inspectCustomer : undefined}
       />
     </>
   );

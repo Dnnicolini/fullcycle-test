@@ -8,6 +8,7 @@ import { purchasePeriodFilters } from "@/features/purchases/purchase-period";
 import { ApiError, isUnauthorized } from "@/lib/api/client";
 import { loadReport, reportTypes, type ReportType } from "./report-data";
 import { downloadReport } from "./report-pdf";
+import "./reports.css";
 
 export function ReportForm() {
   const { onUnauthorized } = useDashboardControls();
