@@ -3,7 +3,9 @@ import { readFile } from "node:fs/promises";
 import type {
   BreakdownRequest,
   BreakdownResult,
+  DashboardOrder,
   IntegrationStatus,
+  OrderTicket,
   PurchaseDetail,
   PurchaseQueueStatus,
   PurchaseSummary,
@@ -102,6 +104,121 @@ async function mockDashboard(page: Page, authenticated = () => true) {
     });
   });
 }
+
+test("localiza o pedido e retoma o reembolso no mesmo ticket após indisponibilidade", async ({ page }) => {
+  await mockDashboard(page);
+  let ticket: OrderTicket | null = null;
+  let attempts = 0;
+  let canManage = true;
+  const order = {
+    id: purchase.id, reference, purchasedAt: purchase.purchasedAt,
+    totalCents: purchase.totalCents, customerName: purchase.customerName,
+  };
+
+  await page.route(/\/api\/dashboard\/orders(?:\?|$)/, (route) => {
+    const filtered = new URL(route.request().url()).searchParams.get("reference");
+    const status = ticket?.status === "approved" ? "cancelled" : "confirmed";
+    const items = filtered && filtered !== reference ? [] : [{ ...order, status, tickets: ticket ? [ticket] : [] } satisfies DashboardOrder];
+    return route.fulfill({ json: { items, nextBeforeId: null, canManage } });
+  });
+  await page.route(`**/api/dashboard/orders/${order.id}`, (route) => route.fulfill({ json: purchaseDetail }));
+  await page.route(`**/api/dashboard/orders/${order.id}/tickets`, (route) => {
+    expect(route.request().postDataJSON()).toEqual({ type: "refund", reason: "Solicitação do cliente" });
+    ticket = {
+      id: 8, type: "refund", status: "open", reason: "Solicitação do cliente",
+      createdAt: order.purchasedAt, createdBy: "operador", approvalPending: false,
+      resolvedAt: null, resolvedBy: null, decisionNote: null,
+    };
+    return route.fulfill({ status: 201, json: ticket });
+  });
+  await page.route("**/api/dashboard/order-tickets/8/decide", (route) => {
+    expect(route.request().postDataJSON()).toMatchObject({ decision: "approve" });
+    if (!ticket) throw new Error("O ticket de teste ainda não foi aberto.");
+    if (++attempts === 1) {
+      ticket = { ...ticket, approvalPending: true };
+      return route.fulfill({ status: 503, json: { message: "WooCommerce indisponível." } });
+    }
+    ticket = { ...ticket, approvalPending: false, status: "approved", resolvedAt: order.purchasedAt, resolvedBy: "operador" };
+    return route.fulfill({ json: ticket });
+  });
+
+  await page.goto("/pedidos");
+  await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
+  await page.getByLabel("Referência do pedido").fill("12");
+  const search = page.waitForRequest((request) => new URL(request.url()).searchParams.get("reference") === reference);
+  await page.getByRole("button", { name: "Buscar", exact: true }).click();
+  await search;
+  const view = page.getByRole("button", { name: `Ver detalhes do pedido ${reference}` });
+  await view.focus();
+  await page.keyboard.press("Enter");
+  const modal = page.getByRole("dialog", { name: `Pedido ${reference}` });
+  await expect(modal.getByRole("heading", { name: `Pedido ${reference}` })).toBeFocused();
+  await expect(modal.getByRole("rowheader", { name: "Cabo USB-C" })).toBeVisible();
+  await expect(modal.getByText("Produto enviado para o cliente por SEDEX")).toBeVisible();
+  await modal.getByRole("button", { name: "Solicitar reembolso" }).click();
+  const reason = modal.getByRole("textbox", { name: "Motivo", exact: true });
+  await expect(reason).toBeFocused();
+  await reason.fill("Solicitação do cliente");
+  await modal.getByRole("button", { name: "Abrir ticket" }).click();
+  await modal.getByRole("button", { name: "Aprovar", exact: true }).click();
+  await modal.getByRole("button", { name: "Confirmar aprovação" }).click();
+  await expect(modal.getByRole("alert").filter({ hasText: "WooCommerce indisponível." })).toBeVisible();
+  await expect(modal.getByText("Aguardando confirmação da loja")).toBeVisible();
+  await modal.getByRole("button", { name: "Confirmar aprovação" }).click();
+  await expect(modal.getByText("Reembolsado", { exact: true })).toBeVisible();
+  expect(attempts).toBe(2);
+  await page.keyboard.press("Escape");
+  await expect(modal).toBeHidden();
+  await expect(view).toBeFocused();
+
+  canManage = false;
+  const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/dashboard/orders");
+  await page.getByRole("button", { name: "Atualizar" }).click();
+  await refreshed;
+  await page.setViewportSize({ width: 320, height: 840 });
+  await view.click();
+  await expect(modal.getByText("Sua conta tem acesso ao histórico de tickets.")).toBeVisible();
+  await expect(modal.getByText("Solicitação do cliente", { exact: true })).toBeVisible();
+  await expect(modal.getByRole("rowheader", { name: "Cabo USB-C" })).toBeVisible();
+  await expect(modal.getByRole("button", { name: "Solicitar reembolso" })).toHaveCount(0);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(320);
+  expect(await modal.evaluate((element) => element.scrollWidth)).toBeLessThanOrEqual(304);
+  await modal.getByRole("button", { name: "Fechar detalhes do pedido" }).click();
+  await expect(modal).toBeHidden();
+});
+
+test("recupera o detalhe de um pedido e abre um ticket de cancelamento no modal", async ({ page }) => {
+  await mockDashboard(page);
+  let detailAvailable = false;
+  let ticket: OrderTicket | null = null;
+  await page.route("**/api/dashboard/orders", (route) => route.fulfill({ json: {
+    items: [{ ...purchase, status: "confirmed", tickets: ticket ? [ticket] : [] }], nextBeforeId: null, canManage: true,
+  } }));
+  await page.route(`**/api/dashboard/orders/${purchase.id}`, (route) => detailAvailable
+    ? route.fulfill({ json: purchaseDetail })
+    : route.fulfill({ json: { message: "Itens temporariamente indisponíveis." }, status: 503 }));
+  await page.route(`**/api/dashboard/orders/${purchase.id}/tickets`, (route) => {
+    expect(route.request().postDataJSON()).toEqual({ type: "cancel", reason: "Pedido em duplicidade" });
+    ticket = {
+      id: 9, type: "cancel", status: "open", reason: "Pedido em duplicidade", approvalPending: false,
+      createdAt: purchase.purchasedAt, createdBy: "operador", resolvedAt: null, resolvedBy: null, decisionNote: null,
+    };
+    return route.fulfill({ json: ticket, status: 201 });
+  });
+  await page.goto("/pedidos");
+  await page.getByRole("button", { name: `Ver detalhes do pedido ${reference}` }).click();
+  const modal = page.getByRole("dialog", { name: `Pedido ${reference}` });
+  await expect(modal.getByText("Itens temporariamente indisponíveis.")).toBeVisible();
+  detailAvailable = true;
+  await modal.getByRole("button", { name: "Tentar novamente" }).click();
+  await expect(modal.getByRole("rowheader", { name: "Cabo USB-C" })).toBeVisible();
+  await modal.getByRole("button", { name: "Solicitar cancelamento" }).click();
+  await expect(modal.getByRole("button", { name: "Abrir ticket" })).toBeDisabled();
+  await modal.getByRole("textbox", { name: "Motivo", exact: true }).fill("Pedido em duplicidade");
+  await modal.getByRole("button", { name: "Abrir ticket" }).click();
+  await expect(modal.getByText("#9 · Cancelamento")).toBeVisible();
+  await expect(modal.getByText("Registrado", { exact: true })).toBeVisible();
+});
 
 test("pede login quando a sessão expira e permite sair do painel", async ({ page }) => {
   let authenticated = false;

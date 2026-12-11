@@ -213,7 +213,7 @@ aside :focus-visible { outline-color: #b6beff; }
   .sidebar { z-index: 4; height: auto; display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 3px 8px; padding: 8px 10px; }
   .sidebar .brand { margin: 0 0 0 3px; font-size: 1.5rem; }
   .brand-mark { width: 20px; height: 20px; border-width: 3px; }
-  .sidebar-nav { grid-column: 1 / -1; grid-row: 2; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 3px; }
+  .sidebar-nav { grid-column: 1 / -1; grid-row: 2; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 3px; }
   .sidebar-link { flex-direction: column; justify-content: center; gap: 4px; min-height: 43px; padding: 4px 1px; text-align: center; font-size: .66rem; line-height: 1.2; }
   .sidebar-link svg { width: 16px; height: 16px; }
   .sidebar-footer { grid-column: 2; grid-row: 1; margin: 0; padding: 0; border: 0; }
@@ -229,7 +229,7 @@ aside :focus-visible { outline-color: #b6beff; }
 
 @media (max-width: 420px) {
   :root { --gutter: 12px; }
-  .sidebar-nav { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .sidebar-nav { grid-template-columns: repeat(4, minmax(0, 1fr)); }
   #main-content, #trend-title, #clients-title, #products-title, #transactions-title { scroll-margin-top: 151px; }
   .dashboard-search kbd, .refresh-button span { display: none; }
   .dashboard-search input { font-size: .88rem; }

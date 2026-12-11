@@ -4,7 +4,7 @@ import { createContext, useCallback, useContext, useState, type ReactNode } from
 import type { PurchaseFiltersInput } from "@/lib/api/client";
 import { clearQueryCache } from "@/lib/query/use-remote-query";
 
-export type RefreshScope = "purchases" | "queue" | "integrations";
+export type RefreshScope = "purchases" | "queue" | "integrations" | "orders";
 
 type ScopedRevisions = Record<RefreshScope, number>;
 
@@ -42,6 +42,7 @@ export function DashboardProvider({
     purchases: 0,
     queue: 0,
     integrations: 0,
+    orders: 0,
   });
   const [quickFilters, setQuickFiltersState] = useState<QuickFilters | null>(null);
 
@@ -54,6 +55,7 @@ export function DashboardProvider({
         purchases: current.purchases + 1,
         queue: current.queue + 1,
         integrations: current.integrations + 1,
+        orders: current.orders + 1,
       };
     });
   }, []);

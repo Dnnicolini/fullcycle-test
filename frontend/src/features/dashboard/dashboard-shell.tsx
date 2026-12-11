@@ -2,7 +2,7 @@
 
 import {
   ArrowClockwiseIcon, ChartBarIcon, CubeIcon, PlugsIcon, ReceiptIcon,
-  SignOutIcon, SquaresFourIcon, UsersIcon,
+  ShoppingCartIcon, SignOutIcon, SquaresFourIcon, UsersIcon,
 } from "@phosphor-icons/react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
@@ -19,6 +19,7 @@ export { useDashboardControls } from "./dashboard-context";
 const menu = [
   { href: "/", label: "Visão geral", icon: SquaresFourIcon },
   { href: "/transacoes", label: "Transações", icon: ReceiptIcon },
+  { href: "/pedidos", label: "Pedidos", icon: ShoppingCartIcon },
   { href: "/clientes", label: "Clientes", icon: UsersIcon },
   { href: "/produtos", label: "Produtos", icon: CubeIcon },
   { href: "/relatorios", label: "Relatórios", icon: ChartBarIcon },

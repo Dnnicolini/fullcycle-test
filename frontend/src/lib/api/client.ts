@@ -1,4 +1,4 @@
-import type { paths } from "./schema";
+import type { components, paths } from "./schema";
 
 type JsonRequest<Route extends keyof paths> = paths[Route]["post"] extends {
   requestBody?: { content: { "application/json": infer Body } };
@@ -26,6 +26,13 @@ export type LoginInput = JsonRequest<"/api/dashboard/login">;
 export type PurchaseQueueStatus = paths["/api/dashboard/queue"]["get"]["responses"][200]["content"]["application/json"];
 export type IntegrationStatus = paths["/api/dashboard/integrations"]["get"]["responses"][200]["content"]["application/json"];
 export type PurchaseDetail = paths["/api/purchases/{id}"]["get"]["responses"][200]["content"]["application/json"];
+export type DashboardOrderPage = components["schemas"]["DashboardOrderPage"];
+export type DashboardOrder = components["schemas"]["DashboardOrder"];
+export type DashboardOrderDetail = paths["/api/dashboard/orders/{id}"]["get"]["responses"][200]["content"]["application/json"];
+export type OrderTicket = components["schemas"]["OrderTicket"];
+export type OpenOrderTicket = components["schemas"]["OpenOrderTicket"];
+export type DecideOrderTicket = components["schemas"]["DecideOrderTicket"];
+
 export class ApiError extends Error {
   constructor(
     public readonly status: number,
@@ -159,6 +166,32 @@ export async function getIntegrationStatus(_input: null, signal: AbortSignal): P
 
 export async function getPurchaseDetail(id: number, signal: AbortSignal): Promise<PurchaseDetail> {
   const response = await get(`/api/purchases/${id}`, signal);
+  return response.json();
+}
+
+export async function getDashboardOrders(
+  { beforeId, reference }: { beforeId: number | null; reference: string },
+  signal: AbortSignal,
+): Promise<DashboardOrderPage> {
+  const query = new URLSearchParams();
+  if (beforeId !== null) query.set("beforeId", String(beforeId));
+  if (reference) query.set("reference", reference);
+  const response = await get(`/api/dashboard/orders${query.size ? `?${query}` : ""}`, signal);
+  return response.json();
+}
+
+export async function getDashboardOrderDetail(id: number, signal: AbortSignal): Promise<DashboardOrderDetail> {
+  const response = await get(`/api/dashboard/orders/${id}`, signal);
+  return response.json();
+}
+
+export async function openOrderTicket(id: number, input: OpenOrderTicket): Promise<OrderTicket> {
+  const response = await post(`/api/dashboard/orders/${id}/tickets`, input);
+  return response.json();
+}
+
+export async function decideOrderTicket(id: number, input: DecideOrderTicket): Promise<OrderTicket> {
+  const response = await post(`/api/dashboard/order-tickets/${id}/decide`, input);
   return response.json();
 }
 
