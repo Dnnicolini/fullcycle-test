@@ -7,6 +7,15 @@ framework:
         cookie_httponly: true
         cookie_samesite: lax
         save_path: '%kernel.cache_dir%/sessions'
+    rate_limiter:
+        purchase_write_api:
+            policy: 'sliding_window'
+            limit: 120
+            interval: '1 minute'
+        woocommerce_webhook_api:
+            policy: 'sliding_window'
+            limit: 240
+            interval: '1 minute'
     http_method_override: false
     handle_all_throwables: true
 

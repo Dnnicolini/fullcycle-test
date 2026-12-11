@@ -14,7 +14,6 @@ use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
 use Symfony\Component\HttpKernel\Exception\ServiceUnavailableHttpException;
-use Symfony\Component\HttpKernel\Exception\UnauthorizedHttpException;
 use Symfony\Component\Messenger\Exception\TransportException;
 use Symfony\Component\Messenger\MessageBusInterface;
 use Symfony\Component\Routing\Attribute\Route;
@@ -26,21 +25,12 @@ final readonly class WooCommerceWebhookController
         private WooCommerceOrderMapper $mapper,
         private WooCommercePurchaseCipher $cipher,
         private WooCommerceActivity $activity,
-        #[\SensitiveParameter] private string $webhookSecret,
     ) {
-        if (strlen($webhookSecret) < 32) {
-            throw new \LogicException('Configure um segredo de webhook com pelo menos 32 bytes.');
-        }
     }
 
     #[Route('/api/webhooks/woocommerce', name: 'woocommerce_webhook', methods: ['POST'])]
     public function __invoke(Request $request): Response
     {
-        $expected = base64_encode(hash_hmac('sha256', $request->getContent(), $this->webhookSecret, true));
-        if (!hash_equals($expected, $request->headers->get('X-WC-Webhook-Signature', ''))) {
-            throw new UnauthorizedHttpException('HMAC');
-        }
-
         $occurredAt = new \DateTimeImmutable();
         try {
             if ($request->headers->get('X-WC-Webhook-Topic') !== 'order.updated') {

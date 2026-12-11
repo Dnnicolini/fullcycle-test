@@ -4,10 +4,13 @@ declare(strict_types=1);
 
 namespace App\Http;
 
+use App\Observability\CorrelationContext;
 use App\Purchases\Application\InputProblem;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\EventDispatcher\Attribute\AsEventListener;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpKernel\Event\ExceptionEvent;
+use Symfony\Component\HttpKernel\Event\FinishRequestEvent;
 use Symfony\Component\HttpKernel\Event\RequestEvent;
 use Symfony\Component\HttpKernel\Event\ResponseEvent;
 use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
@@ -16,21 +19,35 @@ use Symfony\Component\Security\Core\Exception\AuthenticationException;
 
 final readonly class ApiEvents
 {
-    public function __construct(private string $dashboardOrigin)
-    {
+    private const SESSION_POST_PATHS = [
+        '/api/dashboard/login',
+        '/api/dashboard/logout',
+    ];
+
+    public function __construct(
+        private string $dashboardOrigin,
+        private CorrelationContext $correlation,
+        private LoggerInterface $logger,
+    ) {
     }
 
     #[AsEventListener(priority: 16)]
     public function checkRequest(RequestEvent $event): void
     {
+        if (!$event->isMainRequest()) {
+            return;
+        }
+
         $request = $event->getRequest();
+        $this->correlation->set($request->headers->get('X-Request-Id'));
+
         $path = $request->getPathInfo();
-        if (!$event->isMainRequest() || !$request->isMethod('POST') || !str_starts_with($path, '/api/')) {
+        if (!$request->isMethod('POST') || !str_starts_with($path, '/api/')) {
             return;
         }
 
         if (
-            in_array($path, ['/api/dashboard/login', '/api/dashboard/logout'], true)
+            in_array($path, self::SESSION_POST_PATHS, true)
             && $request->headers->get('Origin') !== $this->dashboardOrigin
         ) {
             $event->setResponse(new JsonResponse(['message' => 'Origem não autorizada.'], 403));
@@ -38,7 +55,7 @@ final readonly class ApiEvents
             return;
         }
 
-        $mediaType = strtolower(trim(explode(';', $request->headers->get('Content-Type', ''))[0]));
+        $mediaType = strtolower(trim(explode(';', $request->headers->get('Content-Type') ?? '')[0]));
         if ($mediaType !== 'application/json') {
             $event->setResponse(new JsonResponse(['message' => 'Envie um corpo JSON.'], 415));
 
@@ -78,7 +95,11 @@ final readonly class ApiEvents
             default => 'Não foi possível processar a requisição.',
         };
         if ($status >= 500) {
-            error_log(sprintf('api failure route=%s status=%d type=%s', $event->getRequest()->attributes->get('_route', 'unknown'), $status, $error::class));
+            $this->logger->error('api_unhandled_failure', [
+                'route' => (string) $event->getRequest()->attributes->get('_route', 'unknown'),
+                'status' => $status,
+                'type' => $error::class,
+            ]);
         }
 
         $headers = $error instanceof HttpExceptionInterface ? $error->getHeaders() : [];
@@ -89,9 +110,19 @@ final readonly class ApiEvents
     public function protectResponse(ResponseEvent $event): void
     {
         if (str_starts_with($event->getRequest()->getPathInfo(), '/api/')) {
-            $event->getResponse()->setPrivate();
-            $event->getResponse()->headers->addCacheControlDirective('no-store');
-            $event->getResponse()->headers->set('X-Content-Type-Options', 'nosniff');
+            $response = $event->getResponse();
+            $response->setPrivate();
+            $response->headers->addCacheControlDirective('no-store');
+            $response->headers->set('X-Content-Type-Options', 'nosniff');
+            $response->headers->set('X-Request-Id', $this->correlation->get());
+        }
+    }
+
+    #[AsEventListener]
+    public function resetCorrelation(FinishRequestEvent $event): void
+    {
+        if ($event->isMainRequest()) {
+            $this->correlation->reset();
         }
     }
 }

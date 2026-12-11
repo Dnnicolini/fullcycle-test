@@ -21,7 +21,7 @@ final class ApiSecurityFailure implements AccessDeniedHandlerInterface, Authenti
         return new JsonResponse(['message' => 'Entre para acessar o painel.'], 401);
     }
 
-    public function handle(Request $request, AccessDeniedException $accessDeniedException): ?Response
+    public function handle(Request $request, AccessDeniedException $accessDeniedException): Response
     {
         return new JsonResponse(['message' => 'Acesso não autorizado.'], 403);
     }

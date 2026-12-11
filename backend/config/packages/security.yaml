@@ -2,6 +2,8 @@ security:
     password_hashers:
         Symfony\Component\Security\Core\User\InMemoryUser: auto
     providers:
+        integration_identities:
+            memory: ~
         dashboard_operator:
             memory:
                 users:
@@ -14,6 +16,20 @@ security:
             chain:
                 providers: [dashboard_operator, dashboard_demo]
     firewalls:
+        purchase_write:
+            pattern: '^/api/purchases$'
+            stateless: true
+            provider: integration_identities
+            entry_point: App\Security\BearerWriteAuthenticator
+            custom_authenticators:
+                - App\Security\BearerWriteAuthenticator
+        woocommerce_webhook:
+            pattern: '^/api/webhooks/woocommerce$'
+            stateless: true
+            provider: integration_identities
+            entry_point: App\Security\WooCommerceSignatureAuthenticator
+            custom_authenticators:
+                - App\Security\WooCommerceSignatureAuthenticator
         dashboard:
             pattern: '^/api'
             lazy: true
@@ -27,5 +43,7 @@ security:
                 max_attempts: 5
                 interval: '1 minute'
     access_control:
+        - { path: '^/api/purchases$', roles: ROLE_PURCHASE_WRITER }
+        - { path: '^/api/webhooks/woocommerce$', roles: ROLE_WOOCOMMERCE_WEBHOOK }
         - { path: '^/api/purchases/(search|summary|breakdown)$', roles: ROLE_DASHBOARD_READER }
         - { path: '^/api/dashboard/(session|logout|queue|integrations)$', roles: ROLE_DASHBOARD_READER }
