@@ -4,14 +4,14 @@ declare(strict_types=1);
 
 namespace App\Controller;
 
-use App\Integration\WooCommerce\WooCommerceActivity;
+use App\Integration\IntegrationActivity;
 use Doctrine\DBAL\Exception;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\Routing\Attribute\Route;
 
 final readonly class DashboardIntegrationsController
 {
-    public function __construct(private WooCommerceActivity $activity)
+    public function __construct(private IntegrationActivity $activity)
     {
     }
 
@@ -19,7 +19,7 @@ final readonly class DashboardIntegrationsController
     public function __invoke(): JsonResponse
     {
         try {
-            $activity = $this->activity->latest();
+            $activity = $this->activity->latest(IntegrationActivity::PROVIDER_WOOCOMMERCE);
             $status = 'observed';
         } catch (Exception) {
             $activity = [];

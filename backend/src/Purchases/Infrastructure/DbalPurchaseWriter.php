@@ -5,6 +5,7 @@ declare(strict_types=1);
 namespace App\Purchases\Infrastructure;
 
 use App\Purchases\Application\PurchaseInput;
+use App\Purchases\Application\PurchaseItem;
 use App\Purchases\Application\PurchaseResult;
 use App\Purchases\Application\PurchaseWriter;
 use Doctrine\DBAL\Connection;
@@ -32,6 +33,16 @@ final readonly class DbalPurchaseWriter implements PurchaseWriter
         }
     }
 
+    public function cancelByReference(string $reference): bool
+    {
+        $affected = $this->connection->executeStatement(
+            "UPDATE purchases SET status = 'cancelled' WHERE reference = ? AND status = 'confirmed'",
+            [$reference],
+        );
+
+        return $affected > 0;
+    }
+
     private function insert(PurchaseInput $purchase): PurchaseResult
     {
         $cpf = $this->cpfLookup->hash($purchase->customerCpf);
@@ -41,12 +52,14 @@ final readonly class DbalPurchaseWriter implements PurchaseWriter
         );
         $customerId = $this->connection->fetchOne('SELECT id FROM customers WHERE cpf_lookup = ?', [$cpf]);
 
+        $itemCount = array_sum(array_map(static fn (PurchaseItem $item): int => $item->quantity, $purchase->items));
+
         $purchaseId = $this->connection->fetchOne(
             <<<'SQL'
                 INSERT INTO purchases (
                     reference, purchased_at, customer_id, customer_name, customer_email,
-                    total_cents, discount_cents, notes
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+                    total_cents, discount_cents, notes, status, item_count
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)
                 ON CONFLICT (reference) DO NOTHING
                 RETURNING id
                 SQL,
@@ -59,6 +72,7 @@ final readonly class DbalPurchaseWriter implements PurchaseWriter
                 $purchase->totalCents,
                 $purchase->discountCents,
                 $purchase->notes,
+                $itemCount,
             ],
         );
 

@@ -4,43 +4,136 @@ declare(strict_types=1);
 
 namespace App\Purchases\Infrastructure;
 
+use App\Purchases\Application\BreakdownGroup;
+use App\Purchases\Application\BreakdownPage;
+use App\Purchases\Application\BreakdownRow;
+use App\Purchases\Application\Pagination;
+use App\Purchases\Application\PurchaseDetail;
+use App\Purchases\Application\PurchaseDetailItem;
 use App\Purchases\Application\PurchaseFilters;
+use App\Purchases\Application\PurchasePage;
+use App\Purchases\Application\PurchaseQueries;
+use App\Purchases\Application\PurchaseRow;
+use App\Purchases\Application\PurchaseSummary;
+use App\Purchases\Application\TrendPeriod;
+use App\Purchases\Application\TrendPoint;
+use App\Purchases\Application\TrendResult;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 
-final readonly class DbalPurchaseQueries
+final readonly class DbalPurchaseQueries implements PurchaseQueries
 {
-    public function __construct(private Connection $connection, private CpfLookup $cpfLookup)
-    {
+    private const TREND_BUCKETS = 6;
+
+    public function __construct(
+        private Connection $connection,
+        private CpfLookup $cpfLookup,
+        private string $timezone = PurchaseFilters::DEFAULT_TIMEZONE,
+    ) {
     }
 
-    public function search(PurchaseFilters $filters): array
+    public function findById(int $id): ?PurchaseDetail
+    {
+        return $this->findDetail($id, "status = 'confirmed'");
+    }
+
+    private function findDetail(int $id, string $condition): ?PurchaseDetail
+    {
+        $row = $this->connection->createQueryBuilder()
+            ->select('id', 'reference', 'purchased_at', 'customer_name', 'total_cents', 'discount_cents', 'item_count', 'notes')
+            ->from('purchases')
+            ->where('id = :id')
+            ->andWhere($condition)
+            ->setParameter('id', $id, ParameterType::INTEGER)
+            ->fetchAssociative();
+
+        if ($row === false) {
+            return null;
+        }
+
+        $itemRows = $this->connection->fetchAllAssociative(<<<'SQL'
+            SELECT name, quantity, unit_price_cents, subtotal_cents
+            FROM purchase_items
+            WHERE purchase_id = :purchase_id
+            ORDER BY id ASC
+            SQL, ['purchase_id' => $id], ['purchase_id' => ParameterType::INTEGER]);
+
+        $items = array_map(static fn (array $item): PurchaseDetailItem => new PurchaseDetailItem(
+            name: (string) $item['name'],
+            quantity: (int) $item['quantity'],
+            unitPriceCents: (int) $item['unit_price_cents'],
+            subtotalCents: (int) $item['subtotal_cents'],
+        ), $itemRows);
+
+        return new PurchaseDetail(
+            id: (int) $row['id'],
+            reference: (string) $row['reference'],
+            purchasedAt: (new \DateTimeImmutable((string) $row['purchased_at']))
+                ->setTimezone(new \DateTimeZone('UTC'))
+                ->format('Y-m-d\TH:i:s.u\Z'),
+            totalCents: (int) $row['total_cents'],
+            discountCents: (int) $row['discount_cents'],
+            customerName: (string) $row['customer_name'],
+            itemCount: (int) $row['item_count'],
+            notes: $row['notes'] !== null ? (string) $row['notes'] : null,
+            items: $items,
+        );
+    }
+
+    public function search(PurchaseFilters $filters): PurchasePage
     {
         [$from, $parameters] = $this->filteredPurchases($filters);
-        $total = (int) $this->connection->fetchOne('SELECT COUNT(*) '.$from, $parameters);
-        $sql = <<<'SQL'
-            SELECT p.id, p.reference, p.purchased_at, p.customer_name, p.total_cents, p.discount_cents,
-                (SELECT SUM(i.quantity) FROM purchase_items i WHERE i.purchase_id = p.id) AS item_count
+        $sql = <<<SQL
+            WITH filtered AS (
+                SELECT p.id, p.reference, p.purchased_at, p.customer_name, p.total_cents, p.discount_cents, p.item_count
+                $from
+            ),
+            meta AS (
+                SELECT COUNT(*) AS total_count, MAX(id) AS snapshot_max_id FROM filtered
+            ),
+            paged AS (
+                SELECT id, reference, purchased_at, customer_name, total_cents, discount_cents, item_count
+                FROM filtered
+                ORDER BY purchased_at DESC, id DESC
+                LIMIT :limit OFFSET :offset
+            )
+            SELECT m.total_count, m.snapshot_max_id,
+                p.id, p.reference, p.purchased_at, p.customer_name, p.total_cents, p.discount_cents, p.item_count
+            FROM meta m
+            LEFT JOIN paged p ON true
+            ORDER BY p.purchased_at DESC NULLS LAST, p.id DESC NULLS LAST
             SQL;
-        $rows = $this->page($sql.' '.$from.' ORDER BY p.purchased_at DESC, p.id DESC', $parameters, $filters);
 
-        return [
-            'items' => array_map(static fn (array $row): array => [
-                'id' => (int) $row['id'],
-                'reference' => $row['reference'],
-                'purchasedAt' => new \DateTimeImmutable($row['purchased_at'])
+        $rows = $this->connection->fetchAllAssociative(
+            $sql,
+            $parameters + ['limit' => $filters->pageSize, 'offset' => ($filters->page - 1) * $filters->pageSize],
+            ['limit' => ParameterType::INTEGER, 'offset' => ParameterType::INTEGER],
+        );
+
+        $total = isset($rows[0]) ? (int) $rows[0]['total_count'] : 0;
+        $snapshotMaxId = isset($rows[0]) ? self::nullableInteger($rows[0]['snapshot_max_id']) : null;
+        $items = [];
+        foreach ($rows as $row) {
+            if ($row['id'] === null) {
+                continue;
+            }
+            $items[] = new PurchaseRow(
+                id: (int) $row['id'],
+                reference: (string) $row['reference'],
+                purchasedAt: (new \DateTimeImmutable((string) $row['purchased_at']))
                     ->setTimezone(new \DateTimeZone('UTC'))
                     ->format('Y-m-d\TH:i:s.u\Z'),
-                'totalCents' => (int) $row['total_cents'],
-                'discountCents' => (int) $row['discount_cents'],
-                'customerName' => $row['customer_name'],
-                'itemCount' => (int) $row['item_count'],
-            ], $rows),
-            'pagination' => self::pagination($total, $filters),
-        ];
+                totalCents: (int) $row['total_cents'],
+                discountCents: (int) $row['discount_cents'],
+                customerName: (string) $row['customer_name'],
+                itemCount: (int) $row['item_count'],
+            );
+        }
+
+        return new PurchasePage($items, self::pagination($total, $filters), $snapshotMaxId);
     }
 
-    public function summary(PurchaseFilters $filters): array
+    public function summary(PurchaseFilters $filters): PurchaseSummary
     {
         [$from, $parameters] = $this->filteredPurchases($filters);
         $sql = <<<SQL
@@ -62,58 +155,221 @@ final readonly class DbalPurchaseQueries
             SQL;
 
         $row = $this->connection->fetchAssociative($sql, $parameters);
+        if ($row === false) {
+            return new PurchaseSummary(0, 0, null, 0, null, 0, null);
+        }
 
-        return [
-            'purchaseCount' => (int) $row['purchase_count'],
-            'totalCents' => (int) $row['total_cents'],
-            'averageCents' => self::nullableInteger($row['average_cents']),
-            'discountTotalCents' => (int) $row['discount_total_cents'],
-            'discountAverageCents' => self::nullableInteger($row['discount_average_cents']),
-            'productTotalCents' => (int) $row['product_total_cents'],
-            'productAverageCents' => self::nullableInteger($row['product_average_cents']),
-        ];
+        return new PurchaseSummary(
+            purchaseCount: (int) $row['purchase_count'],
+            totalCents: (int) $row['total_cents'],
+            averageCents: self::nullableInteger($row['average_cents']),
+            discountTotalCents: (int) $row['discount_total_cents'],
+            discountAverageCents: self::nullableInteger($row['discount_average_cents']),
+            productTotalCents: (int) $row['product_total_cents'],
+            productAverageCents: self::nullableInteger($row['product_average_cents']),
+        );
     }
 
-    public function breakdown(PurchaseFilters $filters, string $groupBy): array
+    public function breakdown(PurchaseFilters $filters, BreakdownGroup $groupBy): BreakdownPage
     {
         [$from, $parameters] = $this->filteredPurchases($filters);
-        $from = 'WITH filtered AS (SELECT p.* '.$from.') ';
-        $groups = $groupBy === 'customer' ? self::customerGroups() : self::productGroups();
-        $total = (int) $this->connection->fetchOne($from.'SELECT COUNT(*) FROM ('.$groups.') grouped', $parameters);
-        $rows = $this->page($from.$groups.' ORDER BY total_cents DESC, id ASC', $parameters, $filters);
+        $groups = $groupBy === BreakdownGroup::Customer ? self::customerGroups() : self::productGroups();
+        $sql = <<<SQL
+            WITH filtered AS (
+                SELECT p.id, p.customer_id, p.customer_name, p.purchased_at, p.total_cents $from
+            ),
+            grouped AS (
+                $groups
+            ),
+            meta AS (
+                SELECT COUNT(*) AS total_count, (SELECT MAX(id) FROM filtered) AS snapshot_max_id FROM grouped
+            ),
+            paged AS (
+                SELECT id, name, purchase_count, total_cents, average_cents
+                FROM grouped
+                ORDER BY total_cents DESC, id ASC
+                LIMIT :limit OFFSET :offset
+            )
+            SELECT m.total_count, m.snapshot_max_id,
+                g.id, g.name, g.purchase_count, g.total_cents, g.average_cents
+            FROM meta m
+            LEFT JOIN paged g ON true
+            ORDER BY g.total_cents DESC NULLS LAST, g.id ASC NULLS LAST
+            SQL;
 
-        return [
-            'items' => array_map(static fn (array $row): array => [
-                'id' => (int) $row['id'],
-                'name' => $row['name'],
-                'purchaseCount' => (int) $row['purchase_count'],
-                'totalCents' => (int) $row['total_cents'],
-                'averageCents' => (int) $row['average_cents'],
-            ], $rows),
-            'pagination' => self::pagination($total, $filters),
-        ];
+        $rows = $this->connection->fetchAllAssociative(
+            $sql,
+            $parameters + ['limit' => $filters->pageSize, 'offset' => ($filters->page - 1) * $filters->pageSize],
+            ['limit' => ParameterType::INTEGER, 'offset' => ParameterType::INTEGER],
+        );
+
+        $total = isset($rows[0]) ? (int) $rows[0]['total_count'] : 0;
+        $snapshotMaxId = isset($rows[0]) ? self::nullableInteger($rows[0]['snapshot_max_id']) : null;
+        $items = [];
+        foreach ($rows as $row) {
+            if ($row['id'] === null) {
+                continue;
+            }
+            $items[] = new BreakdownRow(
+                id: (int) $row['id'],
+                name: (string) $row['name'],
+                purchaseCount: (int) $row['purchase_count'],
+                totalCents: (int) $row['total_cents'],
+                averageCents: self::nullableInteger($row['average_cents']),
+            );
+        }
+
+        return new BreakdownPage($items, self::pagination($total, $filters), $snapshotMaxId);
+    }
+
+    public function trend(PurchaseFilters $filters, TrendPeriod $period, ?\DateTimeImmutable $now = null): TrendResult
+    {
+        $tz = new \DateTimeZone($this->timezone);
+        $today = ($now ?? new \DateTimeImmutable('now', $tz))->setTimezone($tz)->setTime(0, 0);
+        $buckets = $this->computeTrendBuckets($filters, $period, $today);
+        if ($buckets === []) {
+            return new TrendResult([]);
+        }
+
+        [$from, $parameters] = $this->filteredPurchases($filters);
+
+        $valueTuples = [];
+        foreach ($buckets as $index => [$bucketStart, $bucketEndExclusive]) {
+            $valueTuples[] = sprintf('(%d, CAST(:b%ds AS timestamptz), CAST(:b%de AS timestamptz))', $index, $index, $index);
+            $parameters["b{$index}s"] = $bucketStart->format(DATE_ATOM);
+            $parameters["b{$index}e"] = $bucketEndExclusive->format(DATE_ATOM);
+        }
+        $valuesSql = implode(', ', $valueTuples);
+
+        $sql = <<<SQL
+            WITH buckets(ord, bucket_start, bucket_end) AS (
+                VALUES $valuesSql
+            ),
+            filtered AS (
+                SELECT p.id, p.purchased_at, p.discount_cents $from
+            ),
+            purchase_gross AS (
+                SELECT i.purchase_id, COALESCE(SUM(i.subtotal_cents), 0) AS gross_cents
+                FROM purchase_items i
+                INNER JOIN filtered f ON f.id = i.purchase_id
+                GROUP BY i.purchase_id
+            )
+            SELECT b.ord,
+                COALESCE(SUM(pg.gross_cents), 0) AS gross_cents,
+                COALESCE(SUM(f.discount_cents), 0) AS discount_cents
+            FROM buckets b
+            LEFT JOIN filtered f ON f.purchased_at >= b.bucket_start AND f.purchased_at < b.bucket_end
+            LEFT JOIN purchase_gross pg ON pg.purchase_id = f.id
+            GROUP BY b.ord
+            ORDER BY b.ord ASC
+            SQL;
+
+        $rows = $this->connection->fetchAllAssociative($sql, $parameters);
+        $byOrdinal = [];
+        foreach ($rows as $row) {
+            $byOrdinal[(int) $row['ord']] = [
+                'gross' => (int) $row['gross_cents'],
+                'discount' => (int) $row['discount_cents'],
+            ];
+        }
+
+        $points = [];
+        foreach ($buckets as $index => [$bucketStart, $bucketEndExclusive]) {
+            $totals = $byOrdinal[$index] ?? ['gross' => 0, 'discount' => 0];
+            $points[] = new TrendPoint(
+                dateFrom: $bucketStart->format('Y-m-d'),
+                dateTo: $bucketEndExclusive->modify('-1 day')->format('Y-m-d'),
+                grossCents: $totals['gross'],
+                discountCents: $totals['discount'],
+            );
+        }
+
+        return new TrendResult($points);
+    }
+
+    /** @return list<array{\DateTimeImmutable, \DateTimeImmutable}> */
+    private function computeTrendBuckets(PurchaseFilters $filters, TrendPeriod $period, \DateTimeImmutable $today): array
+    {
+        $endInclusive = $filters->dateToExclusive?->modify('-1 day') ?? $today;
+
+        if ($period === TrendPeriod::Custom) {
+            $suppliedStart = $filters->dateFrom;
+            if ($filters->dateToExclusive === null && $suppliedStart !== null && $suppliedStart > $today) {
+                $endInclusive = $suppliedStart;
+            }
+            $start = $suppliedStart ?? $endInclusive->modify('-29 days');
+        } elseif ($period === TrendPeriod::Months12) {
+            $start = $endInclusive->modify('first day of this month')->modify('-11 months');
+        } elseif ($period === TrendPeriod::Days90) {
+            $start = $endInclusive->modify('-89 days');
+        } else {
+            $start = $endInclusive->modify('-29 days');
+        }
+
+        if ($start > $endInclusive) {
+            return [];
+        }
+
+        if ($period === TrendPeriod::Months12) {
+            $buckets = [];
+            for ($index = 0; $index < self::TREND_BUCKETS; ++$index) {
+                $bucketStart = $start->modify(sprintf('+%d months', $index * 2));
+                $bucketEndExclusive = $index === self::TREND_BUCKETS - 1
+                    ? $endInclusive->modify('+1 day')
+                    : $start->modify(sprintf('+%d months', ($index + 1) * 2));
+                $buckets[] = [$bucketStart, $bucketEndExclusive];
+            }
+
+            return $buckets;
+        }
+
+        $days = (int) $start->diff($endInclusive)->days + 1;
+        $count = min(self::TREND_BUCKETS, $days);
+        $buckets = [];
+        for ($index = 0; $index < $count; ++$index) {
+            $bucketStart = $start->modify(sprintf('+%d days', intdiv($index * $days, $count)));
+            $bucketEndExclusive = $start->modify(sprintf('+%d days', intdiv(($index + 1) * $days, $count)));
+            $buckets[] = [$bucketStart, $bucketEndExclusive];
+        }
+
+        return $buckets;
     }
 
     /** @return array{string, array<string, int|string>} */
     private function filteredPurchases(PurchaseFilters $filters): array
     {
-        $conditions = [];
+        $conditions = ["p.status = 'confirmed'"];
         $parameters = [];
 
         $terms = [
             'reference' => [$filters->reference, 'p.reference = :reference'],
             'email' => [$filters->customerEmail, 'p.customer_email = :email'],
-            'cpf' => [$filters->customerCpf === null ? null : $this->cpfLookup->hash($filters->customerCpf), 'c.cpf_lookup = :cpf'],
             'from' => [$filters->dateFrom?->format(DATE_ATOM), 'p.purchased_at >= :from'],
             'to' => [$filters->dateToExclusive?->format(DATE_ATOM), 'p.purchased_at < :to'],
             'min' => [$filters->minTotalCents, 'p.total_cents >= :min'],
             'max' => [$filters->maxTotalCents, 'p.total_cents <= :max'],
+            'maxId' => [$filters->maxId, 'p.id <= :maxId'],
         ];
 
         foreach ($terms as $name => [$value, $condition]) {
             if ($value !== null) {
                 $conditions[] = $condition;
                 $parameters[$name] = $value;
+            }
+        }
+
+        if ($filters->customerCpf !== null) {
+            $hashes = $this->cpfLookup->hashes($filters->customerCpf);
+            if (count($hashes) === 1) {
+                $conditions[] = 'c.cpf_lookup = :cpf0';
+                $parameters['cpf0'] = $hashes[0];
+            } else {
+                $placeholders = [];
+                foreach ($hashes as $index => $hash) {
+                    $placeholders[] = ":cpf{$index}";
+                    $parameters["cpf{$index}"] = $hash;
+                }
+                $conditions[] = 'c.cpf_lookup IN ('.implode(', ', $placeholders).')';
             }
         }
 
@@ -126,20 +382,9 @@ final readonly class DbalPurchaseQueries
         if ($filters->customerCpf !== null) {
             $from .= ' INNER JOIN customers c ON c.id = p.customer_id';
         }
-        if ($conditions !== []) {
-            $from .= ' WHERE '.implode(' AND ', $conditions);
-        }
+        $from .= ' WHERE '.implode(' AND ', $conditions);
 
         return [$from, $parameters];
-    }
-
-    private function page(string $sql, array $parameters, PurchaseFilters $filters): array
-    {
-        return $this->connection->fetchAllAssociative(
-            $sql.' LIMIT :limit OFFSET :offset',
-            $parameters + ['limit' => $filters->pageSize, 'offset' => ($filters->page - 1) * $filters->pageSize],
-            ['limit' => ParameterType::INTEGER, 'offset' => ParameterType::INTEGER],
-        );
     }
 
     private static function customerGroups(): string
@@ -170,14 +415,14 @@ final readonly class DbalPurchaseQueries
             SQL;
     }
 
-    private static function pagination(int $total, PurchaseFilters $filters): array
+    private static function pagination(int $total, PurchaseFilters $filters): Pagination
     {
-        return [
-            'page' => $filters->page,
-            'pageSize' => $filters->pageSize,
-            'totalItems' => $total,
-            'totalPages' => (int) ceil($total / $filters->pageSize),
-        ];
+        return new Pagination(
+            page: $filters->page,
+            pageSize: $filters->pageSize,
+            totalItems: $total,
+            totalPages: (int) ceil($total / $filters->pageSize),
+        );
     }
 
     private static function nullableInteger(mixed $value): ?int

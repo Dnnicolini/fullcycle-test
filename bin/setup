@@ -5,83 +5,151 @@ cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
 umask 077
 
 commerce=true
-case "${1:-}" in
-    '') ;;
-    --core-only) commerce=false ;;
-    *) printf 'Uso: %s [--core-only]\n' "$0" >&2; exit 2 ;;
-esac
+reset_passwords=false
+for arg in "$@"; do
+    case "$arg" in
+        --core-only) commerce=false ;;
+        --reset-local-passwords) reset_passwords=true ;;
+        *) printf 'Uso: %s [--core-only] [--reset-local-passwords]\n' "$0" >&2; exit 2 ;;
+    esac
+done
 
 command -v openssl >/dev/null || { printf 'O setup precisa do comando openssl.\n' >&2; exit 1; }
-docker compose version >/dev/null
-docker info >/dev/null
+docker_local=(env -u DOCKER_HOST -u DOCKER_CONTEXT docker --context default)
+"${docker_local[@]}" compose version >/dev/null
+"${docker_local[@]}" info >/dev/null
 
-mkdir -p .local
-credentials=.local/compose.vars
+legacy_files=()
+if [[ -f .env ]]; then
+    legacy_files=(.env)
+elif [[ -f .local/env.before-split ]]; then
+    legacy_files=(.local/env.before-split)
+else
+    for file in .local/compose.vars .local/rabbitmq.vars .local/dashboard-users.vars; do
+        if [[ -f "$file" ]]; then legacy_files+=("$file"); fi
+    done
+fi
 
-if [[ ! -f "$credentials" ]]; then
-    scratch=$(mktemp .local/compose.XXXXXX)
+from_legacy() {
+    (("${#legacy_files[@]}")) || return 1
+    awk -v key="$1" -v destination="${2:-$1}" '
+        FNR == 1 { reading = 0 }
+        /^[[:blank:]]*(export[[:blank:]]+)?[A-Za-z_][A-Za-z0-9_]*[[:blank:]]*=/ {
+            reading = $0 ~ "^[[:blank:]]*(export[[:blank:]]+)?" key "[[:blank:]]*="
+            if (reading) {
+                assignment = $0
+                sub(/^[^=]*=/, destination "=", assignment)
+            }
+            next
+        }
+        reading && $0 !~ /^[[:blank:]]*#/ { assignment = assignment "\n" $0 }
+        END { if (assignment == "") exit 1; print assignment }
+    ' "${legacy_files[@]}"
+}
+
+setting() {
+    from_legacy "$1" || printf "%s='%s'\n" "$1" "$2"
+}
+
+secret() {
+    if ! from_legacy "$1"; then
+        local value
+        value=$(openssl rand -hex "$2")
+        printf "%s='%s'\n" "$1" "$value"
+    fi
+}
+
+backend_env() {
+    secret APP_SECRET 32
+    setting APP_TIMEZONE America/Porto_Velho
+    secret POSTGRES_PASSWORD 24
+    secret CPF_LOOKUP_KEY 32
+    secret QUEUE_ENCRYPTION_KEY 32
+    secret PURCHASE_WRITE_TOKEN 32
+    setting RABBITMQ_DEFAULT_USER arctron
+    secret RABBITMQ_DEFAULT_PASS 24
+    from_legacy MESSENGER_TRANSPORT_DSN || \
+        printf '%s\n' 'MESSENGER_TRANSPORT_DSN=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/%2f'
+    setting DASHBOARD_ORIGIN http://127.0.0.1:3100
+    setting DASHBOARD_USER operador
+    if [[ "$reset_passwords" == true ]]; then
+        printf '%s\n' 'DASHBOARD_PASSWORD=operador123' 'DASHBOARD_READER_PASSWORD=leitor123'
+    else
+        setting DASHBOARD_PASSWORD operador123
+        setting DASHBOARD_READER_PASSWORD leitor123
+        from_legacy DASHBOARD_PASSWORD_HASH || true
+    fi
+    from_legacy DASHBOARD_DEMO_USERS || true
+}
+
+frontend_env() {
+    setting API_INTERNAL_URL http://127.0.0.1:8180
+    from_legacy NEXT_PUBLIC_APP_TIMEZONE || from_legacy APP_TIMEZONE NEXT_PUBLIC_APP_TIMEZONE || \
+        printf '%s\n' 'NEXT_PUBLIC_APP_TIMEZONE=America/Porto_Velho'
+}
+
+shop_env() {
+    secret SHOP_DATABASE_PASSWORD 24
+    secret SHOP_DATABASE_ROOT_PASSWORD 24
+    secret WOOCOMMERCE_WEBHOOK_SECRET 32
+    setting SHOP_ADMIN_USER gerente
+    if [[ "$reset_passwords" == true && "$commerce" == true ]]; then
+        printf '%s\n' 'SHOP_ADMIN_PASSWORD=gerente123'
+    else
+        setting SHOP_ADMIN_PASSWORD gerente123
+    fi
+}
+
+create_env() (
+    local file=$1 writer=$2 scratch
+    if [[ -f "$file" ]]; then return; fi
+    scratch=$(mktemp "$file.XXXXXX")
     trap 'rm -f -- "$scratch"' EXIT
-
-    dashboard_password=$(openssl rand -hex 16)
-    dashboard_hash=$(printf '%s' "$dashboard_password" | docker run --rm -i php:8.4-apache \
-        php -r 'echo password_hash(stream_get_contents(STDIN), PASSWORD_BCRYPT);')
-
-    cat > "$scratch" <<EOF
-POSTGRES_PASSWORD='$(openssl rand -hex 24)'
-APP_SECRET='$(openssl rand -hex 32)'
-DASHBOARD_USER='operador'
-DASHBOARD_PASSWORD='$dashboard_password'
-DASHBOARD_PASSWORD_HASH='$dashboard_hash'
-PURCHASE_WRITE_TOKEN='$(openssl rand -hex 32)'
-CPF_LOOKUP_KEY='$(openssl rand -hex 32)'
-WOOCOMMERCE_WEBHOOK_SECRET='$(openssl rand -hex 32)'
-SHOP_DATABASE_PASSWORD='$(openssl rand -hex 24)'
-SHOP_DATABASE_ROOT_PASSWORD='$(openssl rand -hex 24)'
-SHOP_ADMIN_USER='gerente'
-SHOP_ADMIN_PASSWORD='$(openssl rand -hex 16)'
-EOF
-    if ! ln -- "$scratch" "$credentials" 2>/dev/null && [[ ! -f "$credentials" ]]; then
-        printf 'Não foi possível salvar as credenciais em %s.\n' "$credentials" >&2
+    "$writer" > "$scratch"
+    if ! ln -- "$scratch" "$file" 2>/dev/null && [[ ! -f "$file" ]]; then
+        printf 'Não foi possível criar %s.\n' "$file" >&2
         exit 1
     fi
-fi
+)
 
-rabbitmq_credentials=.local/rabbitmq.vars
-if [[ ! -f "$rabbitmq_credentials" ]]; then
-    (
-        scratch=$(mktemp .local/rabbitmq.XXXXXX)
-        trap 'rm -f -- "$scratch"' EXIT
+create_env backend/.env backend_env
+create_env frontend/.env frontend_env
+create_env infra/woocommerce/.env shop_env
 
-        rabbitmq_password=$(openssl rand -hex 24)
-        cat > "$scratch" <<EOF
-RABBITMQ_DEFAULT_USER='arctron'
-RABBITMQ_DEFAULT_PASS='$rabbitmq_password'
-MESSENGER_TRANSPORT_DSN='amqp://arctron:$rabbitmq_password@rabbitmq:5672/%2f'
-EOF
-        if ! ln -- "$scratch" "$rabbitmq_credentials" 2>/dev/null && [[ ! -f "$rabbitmq_credentials" ]]; then
-            printf 'Não foi possível salvar as credenciais em %s.\n' "$rabbitmq_credentials" >&2
-            exit 1
-        fi
-    )
-fi
-
-compose=(docker compose --env-file "$credentials")
+./bin/compose --profile commerce --profile tools config --quiet
 
 printf 'Subindo o dashboard, a API, o PostgreSQL e o RabbitMQ.\n'
-"${compose[@]}" up --build --wait --wait-timeout 120 db rabbitmq api web
-"${compose[@]}" exec -T --user www-data api php bin/console doctrine:migrations:migrate --no-interaction --allow-no-migration
-"${compose[@]}" exec -T --user www-data api php bin/console messenger:setup-transports --no-interaction
-"${compose[@]}" up -d purchase-worker
+./bin/compose up --build --wait --wait-timeout 120 db rabbitmq api web
+./bin/compose exec -T --user www-data api php bin/console doctrine:migrations:migrate --no-interaction --allow-no-migration
+./bin/compose --profile tools run --rm --no-deps -T seed-users
+if [[ "$reset_passwords" == true ]]; then
+    ./bin/compose --profile tools run --rm --no-deps -T seed-users sh -ec '
+        if [ -n "$DASHBOARD_USER" ]; then
+            php bin/console app:seed-users --no-interaction --update-password -- "$DASHBOARD_USER"
+        fi
+        if [ -n "$DASHBOARD_READER_PASSWORD" ]; then
+            php bin/console app:seed-users --no-interaction --update-password -- leitor
+        fi
+    '
+fi
+./bin/compose exec -T --user www-data api php bin/console messenger:setup-transports --no-interaction
+./bin/compose up -d purchase-worker
 
 if [[ "$commerce" == true ]]; then
+    shop_args=()
+    if [[ "$reset_passwords" == true ]]; then shop_args=(--reset-admin-password); fi
     printf 'Preparando a loja de teste.\n'
-    "${compose[@]}" --profile commerce up --build --wait --wait-timeout 120 shop
-    "${compose[@]}" --profile commerce exec -T shop /opt/arctron/provision-shop
-    "${compose[@]}" --profile commerce up -d shop-worker
+    ./bin/compose --profile commerce up --build --wait --wait-timeout 120 shop
+    ./bin/compose --profile commerce exec -T shop /opt/arctron/provision-shop "${shop_args[@]}"
+    ./bin/compose --profile commerce up -d shop-worker
 fi
 
 printf '\nDashboard: http://127.0.0.1:3100\nAPI: http://127.0.0.1:8180/api/health\n'
 if [[ "$commerce" == true ]]; then
     printf 'Loja: http://127.0.0.1:8181\nPainel da loja: http://127.0.0.1:8181/wp-admin/\n'
 fi
-printf 'Credenciais locais: %s/%s\n' "$PWD" "$credentials"
+if [[ -f .env && ! -e .local/env.before-split ]]; then
+    mkdir -p .local
+    mv -- .env .local/env.before-split
+fi
+printf 'Variáveis locais: backend/.env, frontend/.env e infra/woocommerce/.env\n'

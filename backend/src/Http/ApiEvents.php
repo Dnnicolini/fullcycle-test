@@ -22,6 +22,10 @@ final readonly class ApiEvents
     private const SESSION_POST_PATHS = [
         '/api/dashboard/login',
         '/api/dashboard/logout',
+        '/api/purchases/search',
+        '/api/purchases/summary',
+        '/api/purchases/breakdown',
+        '/api/purchases/trend',
     ];
 
     public function __construct(

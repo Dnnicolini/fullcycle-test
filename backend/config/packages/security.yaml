@@ -1,20 +1,11 @@
 security:
     password_hashers:
-        Symfony\Component\Security\Core\User\InMemoryUser: auto
+        App\Security\DashboardUser: auto
     providers:
         integration_identities:
             memory: ~
-        dashboard_operator:
-            memory:
-                users:
-                    '%env(DASHBOARD_USER)%':
-                        password: '%env(DASHBOARD_PASSWORD_HASH)%'
-                        roles: [ROLE_DASHBOARD_READER]
-        dashboard_demo:
-            id: arctron.dashboard_demo_user_provider
         dashboard_users:
-            chain:
-                providers: [dashboard_operator, dashboard_demo]
+            id: App\Security\DashboardUserProvider
     firewalls:
         purchase_write:
             pattern: '^/api/purchases$'
@@ -45,5 +36,6 @@ security:
     access_control:
         - { path: '^/api/purchases$', roles: ROLE_PURCHASE_WRITER }
         - { path: '^/api/webhooks/woocommerce$', roles: ROLE_WOOCOMMERCE_WEBHOOK }
-        - { path: '^/api/purchases/(search|summary|breakdown)$', roles: ROLE_DASHBOARD_READER }
+        - { path: '^/api/purchases/(search|summary|breakdown|trend)$', roles: ROLE_DASHBOARD_READER }
+        - { path: '^/api/purchases/[1-9][0-9]*$', roles: ROLE_DASHBOARD_READER }
         - { path: '^/api/dashboard/(session|logout|queue|integrations)$', roles: ROLE_DASHBOARD_READER }

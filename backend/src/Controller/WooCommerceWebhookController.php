@@ -5,11 +5,14 @@ declare(strict_types=1);
 namespace App\Controller;
 
 use App\Http\ApiRequest;
-use App\Integration\WooCommerce\WooCommerceActivity;
+use App\Integration\IntegrationActivity;
+use App\Integration\PurchaseCipher;
+use App\Integration\QueuedPurchaseMessage;
 use App\Integration\WooCommerce\WooCommerceOrderMapper;
-use App\Integration\WooCommerce\WooCommercePurchaseCipher;
-use App\Integration\WooCommerce\WooCommercePurchaseMessage;
+use App\Observability\CorrelationContext;
 use App\Purchases\Application\InputProblem;
+use App\Purchases\Application\InputRules;
+use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
@@ -20,11 +23,16 @@ use Symfony\Component\Routing\Attribute\Route;
 
 final readonly class WooCommerceWebhookController
 {
+    private const ACCEPTED_STATUSES = ['processing', 'completed'];
+    private const CANCELLED_STATUSES = ['cancelled', 'refunded'];
+
     public function __construct(
         private MessageBusInterface $bus,
         private WooCommerceOrderMapper $mapper,
-        private WooCommercePurchaseCipher $cipher,
-        private WooCommerceActivity $activity,
+        private PurchaseCipher $cipher,
+        private IntegrationActivity $activity,
+        private CorrelationContext $correlation,
+        private LoggerInterface $logger,
     ) {
     }
 
@@ -32,6 +40,8 @@ final readonly class WooCommerceWebhookController
     public function __invoke(Request $request): Response
     {
         $occurredAt = new \DateTimeImmutable();
+        $deliveryId = QueuedPurchaseMessage::normalizeDeliveryId($request->headers->get('X-WC-Webhook-Delivery-ID') ?? '');
+
         try {
             if ($request->headers->get('X-WC-Webhook-Topic') !== 'order.updated') {
                 throw InputProblem::field('topic', 'Evento de pedido não reconhecido.');
@@ -43,32 +53,62 @@ final readonly class WooCommerceWebhookController
                 throw InputProblem::field('status', 'Informe a situação do pedido.');
             }
 
-            $purchase = in_array($status, ['processing', 'completed'], true) ? $this->mapper->map($order) : null;
+            $message = $this->buildMessage($order, $status, $deliveryId);
         } catch (BadRequestHttpException|InputProblem $error) {
             $this->activity->recordDelivery('invalid_order', $occurredAt);
+            $this->logger->warning('woocommerce_delivery_invalid_order', ['deliveryId' => $deliveryId]);
             throw $error;
         }
 
-        $deliveryId = WooCommercePurchaseMessage::normalizeDeliveryId($request->headers->get('X-WC-Webhook-Delivery-ID', ''));
-        if ($purchase === null) {
+        if ($message === null) {
             $this->activity->recordDelivery('ignored', $occurredAt);
-            error_log(sprintf('woocommerce delivery=%s result=ignored', $deliveryId));
+            $this->logger->info('woocommerce_delivery_ignored', ['deliveryId' => $deliveryId]);
 
             return new Response(status: Response::HTTP_NO_CONTENT);
         }
 
-        $message = new WooCommercePurchaseMessage($this->cipher->seal($purchase), $deliveryId);
         try {
             $this->bus->dispatch($message);
         } catch (TransportException) {
             $this->activity->recordDelivery('publish_failed', $occurredAt);
-            error_log(sprintf('woocommerce delivery=%s result=publish_failed', $deliveryId));
+            $this->logger->error('woocommerce_delivery_publish_failed', ['deliveryId' => $deliveryId]);
             throw new ServiceUnavailableHttpException(5);
         }
 
         $this->activity->recordDelivery('queued', $occurredAt);
-        error_log(sprintf('woocommerce delivery=%s result=queued', $deliveryId));
+        $this->logger->info('woocommerce_delivery_queued', [
+            'deliveryId' => $deliveryId,
+            'action' => $message->action,
+        ]);
 
         return new Response(status: Response::HTTP_ACCEPTED);
+    }
+
+    /** @param array<string, mixed> $order */
+    private function buildMessage(array $order, string $status, string $deliveryId): ?QueuedPurchaseMessage
+    {
+        if (in_array($status, self::ACCEPTED_STATUSES, true)) {
+            $purchase = $this->mapper->map($order);
+
+            return QueuedPurchaseMessage::register(
+                $this->cipher->seal($purchase),
+                $deliveryId,
+                IntegrationActivity::PROVIDER_WOOCOMMERCE,
+                $this->correlation->get(),
+            );
+        }
+
+        if (in_array($status, self::CANCELLED_STATUSES, true)) {
+            $orderId = InputRules::integer($order['id'] ?? null, 'id', 1, PHP_INT_MAX);
+
+            return QueuedPurchaseMessage::cancel(
+                'woo:'.$orderId,
+                $deliveryId,
+                IntegrationActivity::PROVIDER_WOOCOMMERCE,
+                $this->correlation->get(),
+            );
+        }
+
+        return null;
     }
 }

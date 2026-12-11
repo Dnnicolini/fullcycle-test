@@ -6,6 +6,8 @@ namespace App\Purchases\Application;
 
 final readonly class PurchaseFilters
 {
+    public const DEFAULT_TIMEZONE = 'America/Porto_Velho';
+
     private function __construct(
         public ?string $reference,
         public ?string $customerName,
@@ -17,14 +19,16 @@ final readonly class PurchaseFilters
         public ?int $maxTotalCents,
         public int $page,
         public int $pageSize,
+        public ?int $maxId = null,
     ) {
     }
 
     /** @param array<string, mixed> $payload */
-    public static function fromPayload(array $payload): self
+    public static function fromPayload(array $payload, string $timezone = self::DEFAULT_TIMEZONE): self
     {
-        $dateFrom = isset($payload['dateFrom']) ? self::date($payload['dateFrom'], 'dateFrom') : null;
-        $dateTo = isset($payload['dateTo']) ? self::date($payload['dateTo'], 'dateTo') : null;
+        $tz = new \DateTimeZone($timezone);
+        $dateFrom = isset($payload['dateFrom']) ? self::date($payload['dateFrom'], 'dateFrom', $tz) : null;
+        $dateTo = isset($payload['dateTo']) ? self::date($payload['dateTo'], 'dateTo', $tz) : null;
         if ($dateFrom !== null && $dateTo !== null && $dateFrom > $dateTo) {
             throw InputProblem::field('dateTo', 'A data final deve ser igual ou posterior à inicial.');
         }
@@ -34,6 +38,8 @@ final readonly class PurchaseFilters
         if ($min !== null && $max !== null && $min > $max) {
             throw InputProblem::field('maxTotalCents', 'O valor máximo deve ser igual ou superior ao mínimo.');
         }
+
+        $maxId = isset($payload['maxId']) ? InputRules::integer($payload['maxId'], 'maxId', 1, PHP_INT_MAX) : null;
 
         return new self(
             isset($payload['reference']) ? InputRules::text($payload['reference'], 'reference', 120) : null,
@@ -46,13 +52,31 @@ final readonly class PurchaseFilters
             $max,
             InputRules::integer($payload['page'] ?? 1, 'page', 1, 1_000_000),
             InputRules::integer($payload['pageSize'] ?? 20, 'pageSize', 1, 100),
+            $maxId,
         );
     }
 
-    private static function date(mixed $value, string $field): \DateTimeImmutable
+    /** @return list<string> */
+    public function sensitiveFilterFields(): array
+    {
+        $fields = [];
+        if ($this->customerCpf !== null) {
+            $fields[] = 'customerCpf';
+        }
+        if ($this->customerEmail !== null) {
+            $fields[] = 'customerEmail';
+        }
+        if ($this->customerName !== null) {
+            $fields[] = 'customerName';
+        }
+
+        return $fields;
+    }
+
+    private static function date(mixed $value, string $field, \DateTimeZone $timezone): \DateTimeImmutable
     {
         if (is_string($value) && preg_match('/^[0-9]{4}-[0-9]{2}-[0-9]{2}$/D', $value) === 1 && !str_starts_with($value, '0000-')) {
-            $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value, new \DateTimeZone('America/Porto_Velho'));
+            $date = \DateTimeImmutable::createFromFormat('!Y-m-d', $value, $timezone);
             if ($date !== false && $date->format('Y-m-d') === $value) {
                 return $date;
             }

@@ -2,11 +2,11 @@ framework:
     secret: '%env(APP_SECRET)%'
     session:
         name: arctron_session
-        cookie_path: /api
+        handler_id: Symfony\Component\HttpFoundation\Session\Storage\Handler\PdoSessionHandler
+        cookie_path: /
         cookie_secure: auto
         cookie_httponly: true
         cookie_samesite: lax
-        save_path: '%kernel.cache_dir%/sessions'
     rate_limiter:
         purchase_write_api:
             policy: 'sliding_window'
@@ -23,4 +23,5 @@ when@test:
     framework:
         test: true
         session:
+            handler_id: null
             storage_factory_id: session.storage.factory.mock_file

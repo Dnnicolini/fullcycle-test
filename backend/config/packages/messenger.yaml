@@ -31,7 +31,7 @@ framework:
                     queues:
                         failed_purchase_events: ~
         routing:
-            App\Integration\WooCommerce\WooCommercePurchaseMessage: purchase_events
+            App\Integration\QueuedPurchaseMessage: purchase_events
 
 when@test:
     framework:

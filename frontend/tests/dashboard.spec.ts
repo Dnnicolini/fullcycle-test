@@ -39,6 +39,7 @@ function results(items: SearchResult["items"], page = 1, totalPages = 1): Search
   return {
     items,
     pagination: { page, pageSize: 10, totalItems: totalPages > 1 ? 11 : items.length, totalPages },
+    snapshotMaxId: items[0]?.id ?? null,
   };
 }
 
@@ -75,6 +76,7 @@ async function mockDashboard(page: Page, authenticated = () => true) {
     return respond(route, {
       items: [{ id: 1, name, purchaseCount: 2, totalCents: 4200, averageCents: 2100 }],
       pagination: { page, pageSize, totalItems: 1, totalPages: 1 },
+      snapshotMaxId: purchase.id,
     });
   });
 }

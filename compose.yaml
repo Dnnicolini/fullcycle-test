@@ -20,7 +20,9 @@ services:
     image: rabbitmq:4.4
     hostname: rabbitmq
     restart: unless-stopped
-    env_file: .local/rabbitmq.vars
+    environment:
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?Execute ./bin/setup}
+      RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?Execute ./bin/setup}
     networks: [purchase-messaging]
     volumes:
       - purchase-queue-data:/var/lib/rabbitmq
@@ -33,22 +35,21 @@ services:
 
   api:
     image: arctron-api:local
-    build: ./backend
-    env_file:
-      - .local/rabbitmq.vars
-      - path: .local/dashboard-users.vars
-        required: false
+    build:
+      context: ./backend
+      target: runtime
     networks: [default, purchase-messaging]
     environment:
       <<: &purchase-environment
         APP_ENV: prod
         APP_DEBUG: '0'
         APP_SECRET: ${APP_SECRET:?Execute ./bin/setup}
+        APP_TIMEZONE: ${APP_TIMEZONE:-America/Porto_Velho}
         DATABASE_URL: postgresql://arctron:${POSTGRES_PASSWORD:?Execute ./bin/setup}@db:5432/arctron?serverVersion=16&charset=utf8
         CPF_LOOKUP_KEY: ${CPF_LOOKUP_KEY:?Execute ./bin/setup}
-      DASHBOARD_ORIGIN: http://127.0.0.1:3100
-      DASHBOARD_USER: ${DASHBOARD_USER:?Execute ./bin/setup}
-      DASHBOARD_PASSWORD_HASH: ${DASHBOARD_PASSWORD_HASH:?Execute ./bin/setup}
+        QUEUE_ENCRYPTION_KEY: ${QUEUE_ENCRYPTION_KEY:?Execute ./bin/setup}
+        MESSENGER_TRANSPORT_DSN: ${MESSENGER_TRANSPORT_DSN:?Execute ./bin/setup}
+      DASHBOARD_ORIGIN: ${DASHBOARD_ORIGIN:-http://127.0.0.1:3100}
       PURCHASE_WRITE_TOKEN: ${PURCHASE_WRITE_TOKEN:?Execute ./bin/setup}
       WOOCOMMERCE_WEBHOOK_SECRET: ${WOOCOMMERCE_WEBHOOK_SECRET:?Execute ./bin/setup}
     ports:
@@ -71,7 +72,6 @@ services:
     stop_grace_period: 30s
     user: www-data
     command: [php, bin/console, messenger:consume, purchase_events, --no-interaction, --time-limit=3600, --memory-limit=128M]
-    env_file: .local/rabbitmq.vars
     environment: *purchase-environment
     networks: [default, purchase-messaging]
     depends_on:
@@ -79,6 +79,21 @@ services:
         condition: service_healthy
       rabbitmq:
         condition: service_healthy
+
+  seed-users:
+    profiles: [tools]
+    image: arctron-api:local
+    pull_policy: never
+    user: www-data
+    command: [php, bin/console, app:seed-users, --no-interaction]
+    environment:
+      <<: *purchase-environment
+      DASHBOARD_USER: ${DASHBOARD_USER:-}
+      DASHBOARD_PASSWORD: ${DASHBOARD_PASSWORD:-}
+      DASHBOARD_PASSWORD_HASH: ${DASHBOARD_PASSWORD_HASH:-}
+      DASHBOARD_READER_PASSWORD: ${DASHBOARD_READER_PASSWORD:-}
+      DASHBOARD_DEMO_USERS: ${DASHBOARD_DEMO_USERS:-}
+      DASHBOARD_LOCAL_PASSWORD_RESET_ENABLED: '1'
 
   web:
     build: ./frontend
@@ -125,14 +140,15 @@ services:
     profiles: [commerce]
     image: arctron-shop:local
     build: ./infra/woocommerce
-    environment: &shop-environment
-      WORDPRESS_DB_HOST: shop-db
-      WORDPRESS_DB_NAME: shop
-      WORDPRESS_DB_USER: shop
-      WORDPRESS_DB_PASSWORD: ${SHOP_DATABASE_PASSWORD:?Execute ./bin/setup}
-      WORDPRESS_CONFIG_EXTRA: |
-        define('DISABLE_WP_CRON', true);
-        define('AUTOMATIC_UPDATER_DISABLED', true);
+    environment:
+      <<: &shop-environment
+        WORDPRESS_DB_HOST: shop-db
+        WORDPRESS_DB_NAME: shop
+        WORDPRESS_DB_USER: shop
+        WORDPRESS_DB_PASSWORD: ${SHOP_DATABASE_PASSWORD:?Execute ./bin/setup}
+        WORDPRESS_CONFIG_EXTRA: |
+          define('DISABLE_WP_CRON', true);
+          define('AUTOMATIC_UPDATER_DISABLED', true);
       SHOP_ADMIN_USER: ${SHOP_ADMIN_USER:?Execute ./bin/setup}
       SHOP_ADMIN_PASSWORD: ${SHOP_ADMIN_PASSWORD:?Execute ./bin/setup}
       WOOCOMMERCE_WEBHOOK_SECRET: ${WOOCOMMERCE_WEBHOOK_SECRET:?Execute ./bin/setup}

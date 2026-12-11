@@ -2,6 +2,12 @@
 set -eu
 
 cd /var/www/html
+case "${1:-}" in
+    --reset-admin-password) mode=reset-admin-password ;;
+    '') mode=keep ;;
+    *) printf 'Opção de provisionamento inválida.\n' >&2; exit 2 ;;
+esac
+
 wp_cli() {
     wp --allow-root --url=http://127.0.0.1:8181 "$@"
 }
@@ -25,4 +31,6 @@ if ! wp_cli plugin is-active woocommerce; then
     wp_cli plugin activate woocommerce
 fi
 
-wp_cli eval 'require "/opt/arctron/provision.php";'
+mkdir -p wp-content/uploads
+chown -R www-data:www-data wp-content/uploads
+runuser -u www-data -- wp --url=http://127.0.0.1:8181 eval-file /opt/arctron/provision.php "$mode" --use-include

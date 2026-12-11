@@ -5,8 +5,8 @@ declare(strict_types=1);
 namespace App\Controller;
 
 use App\Http\ApiRequest;
-use App\Purchases\Application\InputProblem;
 use App\Purchases\Application\PurchaseInput;
+use App\Purchases\Application\PurchaseOrigin;
 use App\Purchases\Application\RegisterPurchase;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
@@ -22,11 +22,7 @@ final readonly class PurchaseWriteController
     public function __invoke(Request $request): JsonResponse
     {
         $purchase = PurchaseInput::fromPayload(ApiRequest::object($request));
-        if (str_starts_with(strtolower($purchase->reference), 'woo:')) {
-            throw InputProblem::field('reference', 'Escolha uma referência sem o prefixo reservado woo:.');
-        }
-
-        $result = $this->registerPurchase->execute($purchase);
+        $result = $this->registerPurchase->execute($purchase, PurchaseOrigin::RestApi);
 
         return new JsonResponse([
             'id' => $result->id,

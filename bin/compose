@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.."
+files=(backend/.env frontend/.env infra/woocommerce/.env)
+env_args=()
+for file in "${files[@]}"; do
+    if [[ ! -f "$file" ]]; then
+        printf 'Arquivo %s ausente. Execute ./bin/setup.\n' "$file" >&2
+        exit 1
+    fi
+    env_args+=(--env-file "$file")
+done
+
+exec env -u DOCKER_HOST -u DOCKER_CONTEXT docker --context default compose \
+    --project-name arctron --file compose.yaml "${env_args[@]}" "$@"

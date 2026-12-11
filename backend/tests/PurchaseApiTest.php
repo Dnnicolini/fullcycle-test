@@ -4,17 +4,24 @@ declare(strict_types=1);
 
 namespace App\Tests;
 
-use App\Integration\WooCommerce\WooCommerceActivity;
-use App\Integration\WooCommerce\WooCommercePurchaseMessage;
+use App\Command\SeedUsersCommand;
+use App\Integration\IntegrationActivity;
+use App\Integration\QueuedPurchaseMessage;
+use App\Security\DashboardUser;
 use Doctrine\DBAL\Connection;
+use Psr\Log\NullLogger;
+use Symfony\Bundle\FrameworkBundle\Console\Application;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
+use Symfony\Component\Console\Tester\CommandTester;
 use Symfony\Component\Messenger\Event\WorkerRunningEvent;
 use Symfony\Component\Messenger\Exception\TransportException;
 use Symfony\Component\Messenger\Transport\InMemory\InMemoryTransport;
 use Symfony\Component\Messenger\Transport\Receiver\MessageCountAwareInterface;
 use Symfony\Component\Messenger\Transport\TransportInterface;
 use Symfony\Component\Messenger\Worker;
+use Symfony\Component\PasswordHasher\Hasher\UserPasswordHasherInterface;
+use Symfony\Component\Yaml\Yaml;
 
 final class PurchaseApiTest extends WebTestCase
 {
@@ -29,7 +36,10 @@ final class PurchaseApiTest extends WebTestCase
         $this->browser = self::createClient();
         $this->database = self::getContainer()->get(Connection::class);
         self::assertSame('arctron_test', $this->database->fetchOne('SELECT current_database()'));
-        $this->database->executeStatement('TRUNCATE purchase_items, purchases, customers, products, woocommerce_activity RESTART IDENTITY');
+        $this->database->executeStatement('TRUNCATE purchase_items, purchases, customers, products, integration_activity, audit_logs, dashboard_users RESTART IDENTITY');
+        $application = new Application(self::$kernel);
+        $tester = new CommandTester($application->find('app:seed-users'));
+        self::assertSame(0, $tester->execute(['username' => $_SERVER['DASHBOARD_USER']]));
     }
 
     public function testSessionCredentialsAndOriginBoundaries(): void
@@ -40,29 +50,32 @@ final class PurchaseApiTest extends WebTestCase
         self::assertResponseStatusCodeSame(401);
         $this->browser->request('GET', '/api/dashboard/integrations');
         self::assertResponseStatusCodeSame(401);
-        self::assertSame(401, $this->post('/api/purchases/search'));
-        self::assertSame(401, $this->post('/api/purchases/summary', server: $this->authorization()));
+        self::assertSame(401, $this->dashboardPost('/api/purchases/search'));
+        self::assertSame(401, $this->post('/api/purchases/summary', server: $this->origin() + $this->authorization()));
         self::assertSame(403, $this->post('/api/dashboard/login', $this->credentials(), ['HTTP_ORIGIN' => 'https://example.test']));
-        self::assertSame(401, $this->post('/api/purchases/search'));
+        self::assertSame(403, $this->post('/api/purchases/search', [], ['HTTP_ORIGIN' => 'https://example.test']));
+        self::assertSame(403, $this->post('/api/purchases/trend', ['period' => '30d'], ['HTTP_ORIGIN' => 'https://example.test']));
+        self::assertSame(401, $this->dashboardPost('/api/purchases/search'));
 
         $this->login();
         $cookies = $this->browser->getResponse()->headers->getCookies();
         self::assertCount(1, $cookies);
         // BrowserKit uses a mock session cookie; the native storage name comes from Symfony's options.
         self::assertSame('arctron_session', self::getContainer()->getParameter('session.storage.options')['name']);
-        self::assertSame('/api', $cookies[0]->getPath());
+        self::assertSame('/', $cookies[0]->getPath());
         self::assertTrue($cookies[0]->isHttpOnly());
         self::assertSame('lax', $cookies[0]->getSameSite());
         self::assertStringNotContainsString('domain=', strtolower((string) $cookies[0]));
 
         $this->browser->request('GET', '/api/dashboard/session');
         self::assertResponseStatusCodeSame(204);
+        self::assertNotEmpty($this->browser->getResponse()->headers->get('X-Request-Id'));
         self::assertSame(401, $this->post('/api/purchases', $this->payload('REST-001')));
-        self::assertSame(200, $this->post('/api/purchases/search'));
+        self::assertSame(200, $this->dashboardPost('/api/purchases/search'));
         self::assertTrue($this->browser->getResponse()->headers->hasCacheControlDirective('no-store'));
         self::assertSame(403, $this->post('/api/dashboard/logout', server: ['HTTP_ORIGIN' => 'https://example.test']));
-        self::assertSame(204, $this->post('/api/dashboard/logout', server: $this->origin()));
-        self::assertSame(401, $this->post('/api/purchases/search'));
+        self::assertSame(204, $this->dashboardPost('/api/dashboard/logout'));
+        self::assertSame(401, $this->dashboardPost('/api/purchases/search'));
     }
 
     public function testLoginAttemptsAreLimited(): void
@@ -73,6 +86,77 @@ final class PurchaseApiTest extends WebTestCase
             self::assertSame(401, $this->post('/api/dashboard/login', $credentials, $server));
         }
         self::assertSame(429, $this->post('/api/dashboard/login', $credentials, $server));
+    }
+
+    public function testSeedUsersCanSelectOneAndPreservesExistingCredentials(): void
+    {
+        $readerPassword = 'senha-sintetica-exclusiva-leitor';
+        $tester = new CommandTester(new SeedUsersCommand(
+            $this->database,
+            self::getContainer()->get(UserPasswordHasherInterface::class),
+            $_SERVER['DASHBOARD_USER'],
+            '',
+            password_hash('outra-senha-sintetica', PASSWORD_BCRYPT, ['cost' => 4]),
+            $readerPassword,
+            '',
+        ));
+
+        self::assertSame(0, $tester->execute(['--list' => true]));
+        self::assertSame([$_SERVER['DASHBOARD_USER'], 'leitor'], explode("\n", trim($tester->getDisplay(true))));
+        self::assertSame(1, (int) $this->database->fetchOne('SELECT COUNT(*) FROM dashboard_users'));
+        self::assertSame(2, $tester->execute(['username' => 'ausente']));
+        self::assertSame(0, $tester->execute(['username' => 'LEITOR']));
+        self::assertSame(0, $tester->execute([]));
+        self::assertStringContainsString('0 usuários criados, 2 já existentes', $tester->getDisplay());
+        self::assertSame(2, (int) $this->database->fetchOne('SELECT COUNT(*) FROM dashboard_users'));
+
+        $this->login();
+        self::assertSame(204, $this->dashboardPost('/api/dashboard/logout'));
+        self::assertSame(204, $this->post('/api/dashboard/login', ['username' => 'LEITOR', 'password' => $readerPassword], $this->origin()));
+        $this->browser->request('GET', '/api/dashboard/session');
+        self::assertResponseStatusCodeSame(204);
+    }
+
+    public function testDisablingUserRevokesDashboardSession(): void
+    {
+        $this->login();
+        $this->database->executeStatement('UPDATE dashboard_users SET enabled = FALSE WHERE username_key = ?', [$_SERVER['DASHBOARD_USER']]);
+
+        $this->browser->request('GET', '/api/dashboard/session');
+        self::assertResponseStatusCodeSame(401);
+        self::assertSame(401, $this->post('/api/dashboard/login', $this->credentials(), $this->origin()));
+    }
+
+    public function testSeedUserPasswordUpdateIsLocalAndPreservesAccessFlags(): void
+    {
+        $username = $_SERVER['DASHBOARD_USER'];
+        $arguments = ['username' => $username, '--update-password' => true];
+        $application = new Application(self::$kernel);
+        $disabled = new CommandTester($application->find('app:seed-users'));
+        self::assertSame(2, $disabled->execute($arguments));
+        self::assertStringContainsString('desabilitada neste ambiente', $disabled->getDisplay());
+        $this->login();
+
+        $newPassword = 'senha-sintetica-alterada';
+        $passwordHasher = self::getContainer()->get(UserPasswordHasherInterface::class);
+        $local = new CommandTester(new SeedUsersCommand($this->database, $passwordHasher, $username, $newPassword, '', 'leitor-sintetico', '', true));
+        self::assertSame(2, $local->execute(['--update-password' => true]));
+        self::assertSame(2, $local->execute($arguments + ['--list' => true]));
+        self::assertSame(2, $local->execute(['username' => 'leitor', '--update-password' => true]));
+        self::assertSame(1, (int) $this->database->fetchOne('SELECT COUNT(*) FROM dashboard_users'));
+
+        $this->database->executeStatement('UPDATE dashboard_users SET enabled = FALSE, can_read = FALSE WHERE username_key = ?', [$username]);
+        self::assertSame(0, $local->execute($arguments));
+        self::assertStringContainsString('Senha atualizada.', $local->getDisplay());
+        $updated = $this->database->fetchAssociative('SELECT password_hash, enabled, can_read FROM dashboard_users WHERE username_key = ?', [$username]);
+        self::assertIsArray($updated);
+        self::assertFalse($updated['enabled']);
+        self::assertFalse($updated['can_read']);
+        self::assertTrue($passwordHasher->isPasswordValid(new DashboardUser($username, $updated['password_hash'], false), $newPassword));
+
+        self::assertSame(0, $local->execute($arguments));
+        self::assertStringContainsString('já está em uso', $local->getDisplay());
+        self::assertTrue(hash_equals($updated['password_hash'], $this->database->fetchOne('SELECT password_hash FROM dashboard_users WHERE username_key = ?', [$username])));
     }
 
     public function testDuplicateReturnsExistingIdAndRollsBackUnrelatedCustomer(): void
@@ -88,11 +172,12 @@ final class PurchaseApiTest extends WebTestCase
         self::assertSame(['id' => $first['id'], 'reference' => 'REST-001', 'created' => false], $this->response());
         self::assertSame(1, (int) $this->database->fetchOne('SELECT COUNT(*) FROM customers'));
         self::assertSame(2200, (int) $this->database->fetchOne('SELECT total_cents FROM purchases'));
+        self::assertSame(3, (int) $this->database->fetchOne('SELECT item_count FROM purchases'));
         self::assertSame(2, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchase_items'));
         self::assertSame(hash_hmac('sha256', '52998224725', $_SERVER['CPF_LOOKUP_KEY']), $this->database->fetchOne('SELECT cpf_lookup FROM customers'));
     }
 
-    public function testCombinedFiltersAndStablePaginationDoNotExposeCpfOrEmail(): void
+    public function testCombinedFiltersSnapshotPaginationAndAuditLogDoNotExposePii(): void
     {
         $this->createPurchase('REST-001');
         $this->createPurchase('REST-002', ['purchasedAt' => '2026-12-10T04:00:00Z']);
@@ -110,24 +195,42 @@ final class PurchaseApiTest extends WebTestCase
             'maxTotalCents' => 2200,
             'pageSize' => 1,
         ];
-        self::assertSame(200, $this->post('/api/purchases/search', $filters));
-        self::assertSame('REST-002', $this->response()['items'][0]['reference']);
-        self::assertSame(['page' => 1, 'pageSize' => 1, 'totalItems' => 2, 'totalPages' => 2], $this->response()['pagination']);
+        self::assertSame(200, $this->dashboardPost('/api/purchases/search', $filters));
+        $firstPage = $this->response();
+        self::assertSame('REST-002', $firstPage['items'][0]['reference']);
+        self::assertSame(3, $firstPage['items'][0]['itemCount']);
+        self::assertSame(['page' => 1, 'pageSize' => 1, 'totalItems' => 2, 'totalPages' => 2], $firstPage['pagination']);
+        self::assertIsInt($firstPage['snapshotMaxId']);
         self::assertStringNotContainsString(self::CPF, $this->browser->getResponse()->getContent());
         self::assertStringNotContainsString(self::EMAIL, $this->browser->getResponse()->getContent());
 
-        self::assertSame(200, $this->post('/api/purchases/search', $filters + ['page' => 2]));
+        // Inserting a newer purchase during export must not shift page 2 when maxId snapshot is sent.
+        $this->createPurchase('REST-005', ['purchasedAt' => '2026-12-10T05:00:00Z']);
+
+        self::assertSame(200, $this->dashboardPost('/api/purchases/search', $filters + ['page' => 2, 'maxId' => $firstPage['snapshotMaxId']]));
         self::assertSame('REST-001', $this->response()['items'][0]['reference']);
-        self::assertSame(200, $this->post('/api/purchases/search', ['reference' => 'REST-001']));
+        self::assertSame(2, $this->response()['pagination']['totalItems']);
+
+        self::assertSame(200, $this->dashboardPost('/api/purchases/search', ['reference' => 'REST-001']));
         self::assertSame(1, $this->response()['pagination']['totalItems']);
-        self::assertSame(200, $this->post('/api/purchases/search', ['customerName' => '%']));
+        self::assertSame(200, $this->dashboardPost('/api/purchases/search', ['customerName' => '%']));
         self::assertSame([], $this->response()['items']);
+
+        // LGPD audit trail records actor and filter field names, never raw CPF or email.
+        $auditRows = $this->database->fetchAllAssociative('SELECT actor, action, metadata::text AS metadata FROM audit_logs ORDER BY id ASC');
+        self::assertGreaterThanOrEqual(2, count($auditRows));
+        self::assertSame($_SERVER['DASHBOARD_USER'], $auditRows[0]['actor']);
+        self::assertSame('purchase_search', $auditRows[0]['action']);
+        self::assertStringContainsString('customerCpf', $auditRows[0]['metadata']);
+        self::assertStringNotContainsString(self::CPF, $auditRows[0]['metadata']);
+        self::assertStringNotContainsString(self::EMAIL, $auditRows[0]['metadata']);
     }
 
-    public function testSummaryAndBreakdownKeepPurchaseAndProductGrainsSeparate(): void
+    public function testSummaryBreakdownAndTrendEndpointsMatchOpenApiContract(): void
     {
-        $this->createPurchase('REST-001');
+        $this->createPurchase('REST-001', ['purchasedAt' => '2026-11-12T12:00:00Z']);
         $this->createPurchase('REST-002', [
+            'purchasedAt' => '2026-12-10T12:00:00Z',
             'totalCents' => 2000,
             'discountCents' => 0,
             'items' => [
@@ -137,7 +240,8 @@ final class PurchaseApiTest extends WebTestCase
         ]);
         $this->login();
 
-        self::assertSame(200, $this->post('/api/purchases/summary'));
+        self::assertSame(200, $this->dashboardPost('/api/purchases/summary'));
+        $summary = $this->response();
         self::assertSame([
             'purchaseCount' => 2,
             'totalCents' => 4200,
@@ -146,22 +250,42 @@ final class PurchaseApiTest extends WebTestCase
             'discountAverageCents' => 150,
             'productTotalCents' => 4500,
             'productAverageCents' => 2250,
-        ], $this->response());
+        ], $summary);
+        $this->assertMatchesOpenApiSchema('PurchaseSummary', $summary);
 
-        self::assertSame(200, $this->post('/api/purchases/breakdown', ['groupBy' => 'product']));
+        self::assertSame(200, $this->dashboardPost('/api/purchases/breakdown', ['groupBy' => 'product']));
+        $breakdown = $this->response();
+        $this->assertMatchesOpenApiSchema('BreakdownPage', $breakdown);
         self::assertSame([
             ['id' => 2, 'name' => 'Caneca', 'purchaseCount' => 2, 'totalCents' => 4000, 'averageCents' => 2000],
             ['id' => 1, 'name' => 'Adesivo', 'purchaseCount' => 1, 'totalCents' => 500, 'averageCents' => 500],
-        ], $this->response()['items']);
+        ], $breakdown['items']);
 
-        self::assertSame(200, $this->post('/api/purchases/breakdown', ['groupBy' => 'customer']));
+        self::assertSame(200, $this->dashboardPost('/api/purchases/breakdown', ['groupBy' => 'customer']));
         self::assertSame(2100, $this->response()['items'][0]['averageCents']);
-        self::assertSame(200, $this->post('/api/purchases/summary', ['reference' => 'ausente']));
+
+        // Single SQL query time-series trend endpoint
+        self::assertSame(200, $this->dashboardPost('/api/purchases/trend', [
+            'period' => '30d',
+            'dateFrom' => '2026-11-11',
+            'dateTo' => '2026-12-10',
+        ]));
+        $trend = $this->response();
+        $this->assertMatchesOpenApiSchema('TrendResult', $trend);
+        self::assertCount(6, $trend['points']);
+        self::assertSame('2026-11-11', $trend['points'][0]['dateFrom']);
+        self::assertSame('2026-11-15', $trend['points'][0]['dateTo']);
+        self::assertSame(2500, $trend['points'][0]['grossCents']);
+        self::assertSame(300, $trend['points'][0]['discountCents']);
+        self::assertSame(2000, $trend['points'][5]['grossCents']);
+        self::assertSame(0, $trend['points'][5]['discountCents']);
+
+        self::assertSame(200, $this->dashboardPost('/api/purchases/summary', ['reference' => 'ausente']));
         self::assertSame(0, $this->response()['purchaseCount']);
         self::assertNull($this->response()['productAverageCents']);
     }
 
-    public function testWebhookAuthenticatesRawBytesAndOnlyRegistersAcceptedStatusesOnce(): void
+    public function testWebhookAuthenticatesProcessesIdempotentlyAndHandlesCancellation(): void
     {
         $order = $this->order();
         self::assertSame(401, $this->post('/api/webhooks/woocommerce', $order, [
@@ -169,7 +293,7 @@ final class PurchaseApiTest extends WebTestCase
             'HTTP_X_WC_WEBHOOK_SIGNATURE' => 'assinatura-incorreta',
         ]));
         self::assertCount(0, $this->purchaseTransport()->getSent());
-        self::assertSame(0, (int) $this->database->fetchOne('SELECT COUNT(*) FROM woocommerce_activity'));
+        self::assertSame(0, (int) $this->database->fetchOne('SELECT COUNT(*) FROM integration_activity'));
         self::assertSame(204, $this->webhook(['status' => 'pending'] + $order));
         self::assertCount(0, $this->purchaseTransport()->getSent());
         self::assertSame('ignored', $this->activityOutcome('webhook'));
@@ -177,14 +301,17 @@ final class PurchaseApiTest extends WebTestCase
         self::assertCount(0, $this->purchaseTransport()->getSent());
         self::assertSame('invalid_order', $this->activityOutcome('webhook'));
 
-        self::assertSame(202, $this->webhook($order));
+        self::assertSame(202, $this->webhook($order, ['HTTP_X_REQUEST_ID' => 'corr-woo-001']));
+        self::assertResponseHeaderSame('X-Request-Id', 'corr-woo-001');
         self::assertSame(0, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
         self::assertSame('queued', $this->activityOutcome('webhook'));
         self::assertFalse($this->activityOutcome('worker'));
         $transport = $this->purchaseTransport();
         self::assertCount(1, $transport->getSent());
         $envelope = $transport->getSent()[0];
-        self::assertInstanceOf(WooCommercePurchaseMessage::class, $envelope->getMessage());
+        $queued = $envelope->getMessage();
+        self::assertInstanceOf(QueuedPurchaseMessage::class, $queued);
+        self::assertSame('corr-woo-001', $queued->correlationId);
         $encoded = json_encode(self::getContainer()->get('messenger.transport.symfony_serializer')->encode($envelope), JSON_THROW_ON_ERROR);
         foreach ([self::CPF, '52998224725', self::EMAIL, $order['customer_note']] as $personalData) {
             self::assertStringNotContainsString($personalData, $encoded);
@@ -202,8 +329,19 @@ final class PurchaseApiTest extends WebTestCase
         self::assertSame($order['customer_note'], $this->database->fetchOne('SELECT notes FROM purchases'));
         self::assertSame(700, (int) $this->database->fetchOne('SELECT subtotal_cents FROM purchase_items'));
         self::assertSame(233, (int) $this->database->fetchOne('SELECT unit_price_cents FROM purchase_items'));
+        self::assertSame('duplicate', $this->activityOutcome('worker'));
+
+        // Cancelling or refunding the order marks it cancelled and excludes it from analytics.
+        $order['status'] = 'refunded';
+        self::assertSame(202, $this->webhook($order));
+        $this->consumePurchases();
+        self::assertSame('cancelled', $this->database->fetchOne("SELECT status FROM purchases WHERE reference = 'woo:123'"));
+        self::assertSame('cancelled', $this->activityOutcome('worker'));
 
         $this->login();
+        self::assertSame(200, $this->dashboardPost('/api/purchases/summary'));
+        self::assertSame(0, $this->response()['purchaseCount']);
+
         $this->browser->request('GET', '/api/dashboard/integrations');
         self::assertResponseIsSuccessful();
         self::assertTrue($this->browser->getResponse()->headers->hasCacheControlDirective('no-store'));
@@ -216,18 +354,22 @@ final class PurchaseApiTest extends WebTestCase
             self::assertMatchesRegularExpression('/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/D', $diagnostics[$signal][$event]['occurredAt']);
         }
         self::assertSame('queued', $diagnostics['webhook']['lastDelivery']['outcome']);
-        self::assertSame('duplicate', $diagnostics['worker']['lastProcessing']['outcome']);
+        self::assertSame('cancelled', $diagnostics['worker']['lastProcessing']['outcome']);
     }
 
-    public function testInvalidSealedPurchaseMovesToFailureTransport(): void
+    public function testInvalidSealedPurchaseMovesToFailureTransportImmediately(): void
     {
         self::assertSame(202, $this->webhook($this->order()));
         $transport = $this->purchaseTransport();
         $original = $transport->getSent()[0];
-        $bytes = base64_decode($original->getMessage()->sealedPurchase, true);
+        /** @var QueuedPurchaseMessage $originalMessage */
+        $originalMessage = $original->getMessage();
+        $parts = explode('.', (string) $originalMessage->sealedPurchase, 3);
+        $bytes = base64_decode($parts[2], true);
+        self::assertIsString($bytes);
         $bytes[0] = $bytes[0] ^ "\x01";
         $transport->reset();
-        $tampered = new WooCommercePurchaseMessage(base64_encode($bytes), $original->getMessage()->deliveryId);
+        $tampered = QueuedPurchaseMessage::register($parts[0].'.'.$parts[1].'.'.base64_encode($bytes), $originalMessage->deliveryId);
         self::getContainer()->get('messenger.default_bus')->dispatch($tampered);
 
         $this->consumePurchases();
@@ -263,7 +405,7 @@ final class PurchaseApiTest extends WebTestCase
             'worker' => ['status' => 'observed', 'lastProcessing' => null],
         ], $this->response());
 
-        $activity = self::getContainer()->get(WooCommerceActivity::class);
+        $activity = self::getContainer()->get(IntegrationActivity::class);
         $activity->recordDelivery('queued', new \DateTimeImmutable('2026-12-10T08:42:01.123456-04:00'));
         $activity->recordDelivery('ignored', new \DateTimeImmutable('2026-12-10T12:42:01.123455Z'));
 
@@ -285,7 +427,7 @@ final class PurchaseApiTest extends WebTestCase
         $failure = new class('isolated diagnostics failure') extends \RuntimeException implements \Doctrine\DBAL\Exception {};
         $database->expects(self::exactly(2))->method('executeStatement')->willThrowException($failure);
         $database->expects(self::once())->method('fetchAllAssociativeIndexed')->willThrowException($failure);
-        self::getContainer()->set(WooCommerceActivity::class, new WooCommerceActivity($database));
+        self::getContainer()->set(IntegrationActivity::class, new IntegrationActivity($database, new NullLogger()));
 
         self::assertSame(202, $this->webhook($this->order()));
         $this->consumePurchases();
@@ -342,10 +484,41 @@ final class PurchaseApiTest extends WebTestCase
         self::assertStringNotContainsString('000.000.000-00', $this->browser->getResponse()->getContent());
 
         $this->login();
-        self::assertSame(422, $this->post('/api/purchases/search', ['dateTo' => '2026-02-30']));
+        self::assertSame(422, $this->dashboardPost('/api/purchases/search', ['dateTo' => '2026-02-30']));
         self::assertArrayHasKey('dateTo', $this->response()['errors']);
-        self::assertSame(422, $this->post('/api/purchases/search', ['dateFrom' => "2026-12-10\0"]));
-        self::assertSame(422, $this->post('/api/purchases/breakdown', ['groupBy' => 'invalid']));
+        self::assertSame(422, $this->dashboardPost('/api/purchases/search', ['dateFrom' => "2026-12-10\0"]));
+        self::assertSame(422, $this->dashboardPost('/api/purchases/breakdown', ['groupBy' => 'invalid']));
+        self::assertSame(422, $this->dashboardPost('/api/purchases/trend', ['period' => 'invalid']));
+    }
+
+    public function testPurchaseDetailReturnsItemsAndNotesWithoutPiiAndHidesCancelled(): void
+    {
+        $this->createPurchase('REST-DET-1', ['notes' => 'Produto enviado para o cliente por SEDEX']);
+        $id = (int) $this->database->fetchOne("SELECT id FROM purchases WHERE reference = 'REST-DET-1'");
+
+        $this->browser->request('GET', '/api/purchases/'.$id);
+        self::assertResponseStatusCodeSame(401);
+
+        $this->login();
+        $this->browser->request('GET', '/api/purchases/'.$id);
+        self::assertResponseIsSuccessful();
+        $detail = $this->response();
+        self::assertSame('REST-DET-1', $detail['reference']);
+        self::assertSame('Produto enviado para o cliente por SEDEX', $detail['notes']);
+        self::assertCount(2, $detail['items']);
+        self::assertSame([
+            ['name' => 'Caneca', 'quantity' => 2, 'unitPriceCents' => 1000, 'subtotalCents' => 2000],
+            ['name' => 'Adesivo', 'quantity' => 1, 'unitPriceCents' => 500, 'subtotalCents' => 500],
+        ], $detail['items']);
+        self::assertStringNotContainsString(self::CPF, $this->browser->getResponse()->getContent());
+        self::assertStringNotContainsString(self::EMAIL, $this->browser->getResponse()->getContent());
+
+        $this->browser->request('GET', '/api/purchases/999999');
+        self::assertResponseStatusCodeSame(404);
+
+        $this->database->executeStatement("UPDATE purchases SET status = 'cancelled' WHERE id = ?", [$id]);
+        $this->browser->request('GET', '/api/purchases/'.$id);
+        self::assertResponseStatusCodeSame(404);
     }
 
     public function testConcurrentRegistrationsOnlyCreateOnePurchase(): void
@@ -400,6 +573,22 @@ final class PurchaseApiTest extends WebTestCase
         }
     }
 
+    /** @param array<string, mixed> $data */
+    private function assertMatchesOpenApiSchema(string $schemaName, array $data): void
+    {
+        /** @var array{components: array{schemas: array<string, array{required?: list<string>}>}} $spec */
+        $spec = Yaml::parseFile(dirname(__DIR__).'/openapi.yaml');
+        $schema = $spec['components']['schemas'][$schemaName];
+        foreach ($schema['required'] ?? [] as $requiredKey) {
+            self::assertArrayHasKey($requiredKey, $data, "Missing required OpenAPI key {$schemaName}.{$requiredKey}");
+        }
+    }
+
+    private function dashboardPost(string $path, array $payload = [], array $server = []): int
+    {
+        return $this->post($path, $payload, $server + $this->origin());
+    }
+
     private function post(string $path, array $payload = [], array $server = []): int
     {
         return $this->rawPost($path, json_encode((object) $payload, JSON_THROW_ON_ERROR), $server);
@@ -412,11 +601,11 @@ final class PurchaseApiTest extends WebTestCase
         return $this->browser->getResponse()->getStatusCode();
     }
 
-    private function webhook(array $payload): int
+    private function webhook(array $payload, array $extraServer = []): int
     {
         $body = json_encode($payload, JSON_THROW_ON_ERROR);
 
-        return $this->rawPost('/api/webhooks/woocommerce', $body, [
+        return $this->rawPost('/api/webhooks/woocommerce', $body, $extraServer + [
             'HTTP_X_WC_WEBHOOK_TOPIC' => 'order.updated',
             'HTTP_X_WC_WEBHOOK_SIGNATURE' => base64_encode(hash_hmac('sha256', $body, $_SERVER['WOOCOMMERCE_WEBHOOK_SECRET'], true)),
         ]);
@@ -445,7 +634,10 @@ final class PurchaseApiTest extends WebTestCase
 
     private function activityOutcome(string $signal): string|false
     {
-        return $this->database->fetchOne('SELECT outcome FROM woocommerce_activity WHERE signal = ?', [$signal]);
+        return $this->database->fetchOne(
+            "SELECT outcome FROM integration_activity WHERE provider = 'woocommerce' AND signal = ?",
+            [$signal],
+        );
     }
 
     private function consumePurchases(): void

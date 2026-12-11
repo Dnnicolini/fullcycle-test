@@ -10,6 +10,18 @@ if (!$webhookOwner || $webhookSecret === false || $webhookSecret === '') {
     WP_CLI::error('Configure o gerente e o segredo de webhook antes de provisionar a loja.');
 }
 
+if (($args[0] ?? '') === 'reset-admin-password') {
+    $password = getenv('SHOP_ADMIN_PASSWORD');
+    if (get_option('home') !== 'http://127.0.0.1:8181' || $password === false || $password === '') {
+        WP_CLI::error('A atualização exige uma senha configurada e a loja Docker local.');
+    }
+
+    if (!wp_check_password($password, $webhookOwner->user_pass, (int) $webhookOwner->ID)) {
+        wp_set_password($password, (int) $webhookOwner->ID);
+        WP_CLI::success('Senha do administrador local atualizada.');
+    }
+}
+
 if (!get_option('arctron_demo_provisioned')) {
     WC_Install::create_pages();
     update_option('show_on_front', 'page');

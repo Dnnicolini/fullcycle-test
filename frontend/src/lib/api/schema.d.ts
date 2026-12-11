@@ -11,55 +11,11 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
+        /**
+         * Verifica saúde da API e conectividade com o PostgreSQL
+         * @description Endpoint público utilizado por healthchecks do Docker e monitoramento de prontidão (`SELECT 1` no PostgreSQL).
+         */
         get: operations["health"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/dashboard/session": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["checkDashboardSession"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/dashboard/queue": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["getPurchaseQueueStatus"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/dashboard/integrations": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        get: operations["getIntegrationStatus"];
         put?: never;
         post?: never;
         delete?: never;
@@ -77,8 +33,32 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** @description Requer a origem exata do dashboard e inicia a sessão por cookie. */
+        /**
+         * Inicia sessão do operador no dashboard
+         * @description Autentica o operador via JSON Login do Symfony Security e emite o cookie `arctron_session` (`HttpOnly`, `SameSite=Lax`, `Path=/`).
+         *     Exige cabeçalho `Origin` igual a `DASHBOARD_ORIGIN` e aplica limitação de **5 tentativas por minuto** (`429`).
+         */
         post: operations["login"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dashboard/session": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Valida se a sessão atual do operador está ativa
+         * @description Usado tanto pelo Server Component do Next.js (validação SSR sem flash) quanto pelo cliente em caso de fallback.
+         */
+        get: operations["checkDashboardSession"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -94,7 +74,54 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /**
+         * Encerra a sessão ativa do operador
+         * @description Remove o token de segurança e invalida o registro correspondente na tabela `sessions` do PostgreSQL. Exige cabeçalho `Origin`.
+         */
         post: operations["logout"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dashboard/queue": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Consulta conectividade e contagens das filas no RabbitMQ
+         * @description Informa se o broker RabbitMQ está acessível e quantas mensagens estão prontas em `purchase_events` (`pending`) e na DLQ `failed_purchase_events` (`failed`).
+         *     Não mede atividade do worker nem mensagens em voo/delay de retentativa.
+         *     Por padrão utiliza cache curto de **5 segundos** (`QUEUE_STATUS_CACHE_TTL`) para proteger o broker; envie `?fresh=1` para consultar diretamente.
+         */
+        get: operations["getPurchaseQueueStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/dashboard/integrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Consulta última atividade do webhook e do worker WooCommerce
+         * @description Retorna o último contato autenticado recebido pelo webhook e o último processamento concluído pelo `purchase-worker` na tabela `integration_activity`.
+         *     Um valor `null` com `status: observed` indica que nenhum evento foi observado ainda.
+         */
+        get: operations["getIntegrationStatus"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -110,7 +137,34 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /**
+         * Registra uma nova compra de forma transacional e idempotente
+         * @description Processa e grava uma compra (cliente via blind index de CPF, compra com `item_count` denormalizado, produtos normalizados e itens) em uma única transação no PostgreSQL.
+         *     - **Idempotência:** reenviar a mesma `reference` retorna `200` com `created: false` e o `id` original.
+         *     - **Prefixo reservado:** referências iniciadas por `woo:` são reservadas ao webhook do WooCommerce e retornam `422`.
+         *     - **Rate limiting:** 120 requisições/minuto por IP (`429`).
+         */
         post: operations["registerPurchase"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/purchases/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Obtém detalhes completos de uma compra confirmada
+         * @description Retorna os dados da compra, a lista detalhada de produtos (quantidade, valor unitário e subtotal) e as observações (`notes`). CPF e e-mail do cliente são omitidos por LGPD. Compras inexistentes ou canceladas retornam `404`.
+         */
+        get: operations["getPurchaseDetail"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -126,6 +180,11 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /**
+         * Pesquisa e pagina compras confirmadas com filtros combináveis
+         * @description Lista compras confirmadas ordenadas da mais recente para a mais antiga (`purchased_at DESC, id DESC`) em um único snapshot MVCC, retornando `snapshotMaxId` para paginação consistente em exportações (envie `maxId` nas páginas seguintes).
+         *     Filtros por `customerCpf`, `customerEmail` ou `customerName` geram evento na trilha `audit_logs` sem armazenar valores pessoais.
+         */
         post: operations["searchPurchases"];
         delete?: never;
         options?: never;
@@ -142,6 +201,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /**
+         * Calcula indicadores agregados globais das compras filtradas
+         * @description Retorna quantidade de compras, total e média de compras, total e média de descontos, e total bruto e média de produtos. Quando `purchaseCount` é `0`, as médias retornam `null`.
+         */
         post: operations["summarizePurchases"];
         delete?: never;
         options?: never;
@@ -158,7 +221,34 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /**
+         * Agrupa totais e médias por cliente ou por produto
+         * @description Retorna visão agrupada e paginada ordenada por maior valor total (`total_cents DESC, id ASC`):
+         *     - `groupBy: customer`: soma `total_cents` das compras de cada cliente e divide pela sua quantidade de compras.
+         *     - `groupBy: product`: soma `subtotal_cents` do produto e divide pela quantidade de compras distintas em que aparece.
+         */
         post: operations["breakDownPurchases"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/purchases/trend": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Retorna série temporal agregada em até 6 intervalos
+         * @description Calcula em uma única consulta PostgreSQL o valor bruto dos produtos (`grossCents`) e os descontos (`discountCents`) distribuídos em até 6 baldes temporais no fuso configurado (`APP_TIMEZONE`).
+         *     Substitui múltiplas chamadas paralelas ao endpoint `/summary`.
+         */
+        post: operations["getPurchaseTrend"];
         delete?: never;
         options?: never;
         head?: never;
@@ -174,6 +264,14 @@ export interface paths {
         };
         get?: never;
         put?: never;
+        /**
+         * Recebe e enfileira eventos de pedidos do WooCommerce
+         * @description Valida a assinatura HMAC-SHA256 sobre os bytes exatos do corpo (`X-WC-Webhook-Signature`) com rate limit de **240 req/min por IP**:
+         *     - `status` em `processing` ou `completed`: valida pedido BRL, cifra dados pessoais com `libsodium` (`QUEUE_ENCRYPTION_KEY`) e publica na fila `purchase_events` retornando `202`.
+         *     - `status` em `cancelled` ou `refunded`: enfileira comando de cancelamento da referência `woo:<id>` retornando `202`.
+         *     - Demais status (ex.: `pending`, `on-hold`): registra atividade `ignored` e retorna `204`.
+         *     - Falha ao confirmar publicação no RabbitMQ: registra `publish_failed` e retorna `503` com `Retry-After: 5`.
+         */
         post: operations["receiveWooCommerceOrder"];
         delete?: never;
         options?: never;
@@ -186,55 +284,91 @@ export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
         ApiError: {
+            /** @description Mensagem resumida segura para exibição (sem stack traces ou PII). */
             message: string;
+            /** @description Mapa opcional de erros de validação por campo (presente em respostas `422`). */
             errors?: {
                 [key: string]: string;
             };
         };
+        /** @description Valor monetário em centavos inteiros de BRL. */
         MoneyCents: number;
+        /** @description Valor monetário de entrada em centavos inteiros de BRL (até R$ 10.000.000,00). */
         InputMoneyCents: number;
+        /** @description Média arredondada em centavos inteiros de BRL (`null` quando não há compras). */
         AverageCents: number | null;
         PurchaseInput: {
-            /** @description Referência única. Prefixo woo: reservado ao webhook. */
+            /**
+             * @description Referência única da compra. O prefixo `woo:` é reservado ao webhook WooCommerce.
+             * @example demo-001
+             */
             reference: string;
-            /** Format: date-time */
+            /**
+             * Format: date-time
+             * @description Data e hora da compra em ISO 8601 com fuso horário.
+             * @example 2026-12-10T10:00:00-04:00
+             */
             purchasedAt: string;
             totalCents: components["schemas"]["InputMoneyCents"];
             discountCents: components["schemas"]["InputMoneyCents"];
             customer: {
+                /** @example Camila Nogueira */
                 name: string;
-                /** Format: email */
+                /**
+                 * Format: email
+                 * @example camila.nogueira@example.test
+                 */
                 email: string;
-                /** @description CPF com ou sem pontuação */
+                /**
+                 * @description CPF válido com ou sem pontuação (armazenado apenas como HMAC-SHA256).
+                 * @example 529.982.247-25
+                 */
                 cpf: string;
             };
             items: {
+                /** @example Cabo USB-C */
                 name: string;
+                /** @example 2 */
                 quantity: number;
                 unitPriceCents: components["schemas"]["InputMoneyCents"];
             }[];
+            /**
+             * @description Observações livres sobre entrega ou atendimento.
+             * @example Produto enviado para o cliente por SEDEX
+             */
             notes?: string | null;
         };
         RegistrationResult: {
+            /** @example 42 */
             id: number;
+            /** @example demo-001 */
             reference: string;
+            /**
+             * @description `true` se criada agora; `false` se a referência já existia.
+             * @example true
+             */
             created: boolean;
         };
         PurchaseFilters: {
+            /** @description Busca exata pela referência da compra. */
             reference?: string;
-            /** @description Trecho do nome, sem distinção de caixa */
+            /** @description Trecho do nome do cliente, sem distinção de caixa (indexado via `pg_trgm`). */
             customerName?: string;
-            /** Format: email */
+            /**
+             * Format: email
+             * @description Busca exata pelo e-mail do cliente.
+             */
             customerEmail?: string;
+            /** @description Busca exata por CPF (convertido em HMAC-SHA256 antes da consulta). */
             customerCpf?: string;
             /**
              * Format: date
-             * @description Dia inicial inclusivo em America/Porto_Velho
+             * @description Dia inicial inclusivo no fuso configurado (`APP_TIMEZONE`).
              */
             dateFrom?: string;
             /**
              * Format: date
-             * @description Dia final inclusivo em America/Porto_Velho
+             * @description Dia final inclusivo no fuso configurado (`APP_TIMEZONE`).
              */
             dateTo?: string;
             minTotalCents?: components["schemas"]["InputMoneyCents"];
@@ -243,10 +377,19 @@ export interface components {
             page?: number;
             /** @default 20 */
             pageSize?: number;
+            /** @description Limite superior opcional de ID para paginação consistente (snapshot). */
+            maxId?: number;
         };
         BreakdownInput: components["schemas"]["PurchaseFilters"] & {
             /** @enum {string} */
             groupBy: "customer" | "product";
+        };
+        TrendInput: components["schemas"]["PurchaseFilters"] & {
+            /**
+             * @default custom
+             * @enum {string}
+             */
+            period?: "30d" | "90d" | "12m" | "custom";
         };
         Pagination: {
             page: number;
@@ -264,9 +407,20 @@ export interface components {
             customerName: string;
             itemCount: number;
         };
+        PurchaseDetailItem: {
+            name: string;
+            quantity: number;
+            unitPriceCents: components["schemas"]["MoneyCents"];
+            subtotalCents: components["schemas"]["MoneyCents"];
+        };
+        PurchaseDetail: components["schemas"]["PurchaseRow"] & {
+            notes: string | null;
+            items: components["schemas"]["PurchaseDetailItem"][];
+        };
         PurchasePage: {
             items: components["schemas"]["PurchaseRow"][];
             pagination: components["schemas"]["Pagination"];
+            snapshotMaxId: number | null;
         };
         PurchaseSummary: {
             purchaseCount: number;
@@ -287,28 +441,194 @@ export interface components {
         BreakdownPage: {
             items: components["schemas"]["BreakdownRow"][];
             pagination: components["schemas"]["Pagination"];
+            snapshotMaxId: number | null;
+        };
+        TrendPoint: {
+            /** Format: date */
+            dateFrom: string;
+            /** Format: date */
+            dateTo: string;
+            grossCents: components["schemas"]["MoneyCents"];
+            discountCents: components["schemas"]["MoneyCents"];
+        };
+        TrendResult: {
+            points: components["schemas"]["TrendPoint"][];
         };
     };
     responses: {
-        /** @description A requisição não pôde ser processada */
+        /** @description A requisição não pôde ser processada. */
         Error: {
             headers: {
+                "X-Request-Id": components["headers"]["RequestId"];
                 [name: string]: unknown;
             };
             content: {
                 "application/json": components["schemas"]["ApiError"];
             };
         };
+        /** @description Corpo JSON ausente ou malformado. */
+        BadRequest: {
+            headers: {
+                "X-Request-Id": components["headers"]["RequestId"];
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "message": "A requisição contém um JSON inválido."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description Credenciais, sessão, Bearer token ou assinatura HMAC ausentes ou inválidos. */
+        Unauthorized: {
+            headers: {
+                "X-Request-Id": components["headers"]["RequestId"];
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "message": "Autenticação necessária."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description Usuário autenticado sem permissão para o recurso. */
+        Forbidden: {
+            headers: {
+                "X-Request-Id": components["headers"]["RequestId"];
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "message": "Acesso não autorizado."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description Cabeçalho `Origin` ausente ou diferente de `DASHBOARD_ORIGIN`. */
+        ForbiddenOrigin: {
+            headers: {
+                "X-Request-Id": components["headers"]["RequestId"];
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "message": "Origem não autorizada."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description Recurso não encontrado (ou compra cancelada). */
+        NotFound: {
+            headers: {
+                "X-Request-Id": components["headers"]["RequestId"];
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "message": "Endpoint não encontrado."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description Corpo da requisição excede 1 MiB. */
+        PayloadTooLarge: {
+            headers: {
+                "X-Request-Id": components["headers"]["RequestId"];
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "message": "O corpo da requisição é muito grande."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description Cabeçalho `Content-Type` diferente de `application/json`. */
+        UnsupportedMediaType: {
+            headers: {
+                "X-Request-Id": components["headers"]["RequestId"];
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "message": "Envie um corpo JSON."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description Erro de validação nos campos informados (`errors` detalha cada campo). */
+        ValidationError: {
+            headers: {
+                "X-Request-Id": components["headers"]["RequestId"];
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "message": "Revise os campos informados.",
+                 *       "errors": {
+                 *         "customer.cpf": "Informe um CPF válido."
+                 *       }
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
+        /** @description Limite de requisições ou tentativas de login excedido. */
+        TooManyRequests: {
+            headers: {
+                "X-Request-Id": components["headers"]["RequestId"];
+                [name: string]: unknown;
+            };
+            content: {
+                /**
+                 * @example {
+                 *       "message": "Muitas tentativas. Aguarde e tente novamente."
+                 *     }
+                 */
+                "application/json": components["schemas"]["ApiError"];
+            };
+        };
     };
-    parameters: never;
+    parameters: {
+        /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+        DashboardOriginHeader: string;
+    };
     requestBodies: {
+        /** @description Filtros combináveis enviados no corpo JSON (todos os campos são opcionais). */
         PurchaseFilters: {
             content: {
+                /**
+                 * @example {
+                 *       "dateFrom": "2026-11-11",
+                 *       "dateTo": "2026-12-10",
+                 *       "page": 1,
+                 *       "pageSize": 10
+                 *     }
+                 */
                 "application/json": components["schemas"]["PurchaseFilters"];
             };
         };
     };
-    headers: never;
+    headers: {
+        /** @description Identificador de correlação da requisição (propagado até os logs estruturados e mensagens do RabbitMQ). */
+        RequestId: string;
+    };
     pathItems: never;
 }
 export type $defs = Record<string, never>;
@@ -322,25 +642,87 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Conexão com o banco disponível */
+            /** @description Conexão com o PostgreSQL disponível. */
             200: {
                 headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "status": "ok"
+                     *     }
+                     */
                     "application/json": {
-                        /** @constant */
+                        /**
+                         * @example ok
+                         * @constant
+                         */
                         status: "ok";
                     };
                 };
             };
-            /** @description Banco indisponível */
+            /** @description Banco de dados PostgreSQL indisponível. */
             503: {
                 headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "message": "Banco de dados indisponível."
+                     *     }
+                     */
+                    "application/json": components["schemas"]["ApiError"];
+                };
+            };
+        };
+    };
+    login: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                Origin: components["parameters"]["DashboardOriginHeader"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Credenciais do operador do painel. */
+        requestBody: {
+            content: {
+                "application/json": {
+                    /**
+                     * @description Nome de uma conta ativa do painel provisionada por `app:seed-users`.
+                     * @example operador
+                     */
+                    username: string;
+                    /**
+                     * Format: password
+                     * @description Senha do operador.
+                     * @example senha-local-gerada-pelo-setup
+                     */
+                    password: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Sessão iniciada com sucesso (cookie `arctron_session` enviado em `Set-Cookie`). */
+            204: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    /** @description Cookie de sessão HttpOnly, SameSite=Lax, Path=/. */
+                    "Set-Cookie"?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
             };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["ForbiddenOrigin"];
+            415: components["responses"]["UnsupportedMediaType"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     checkDashboardSession: {
@@ -352,36 +734,72 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Sessão de leitura ativa */
+            /** @description Sessão de leitura válida e ativa. */
             204: {
                 headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            401: components["responses"]["Error"];
-            403: components["responses"]["Error"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+        };
+    };
+    logout: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                Origin: components["parameters"]["DashboardOriginHeader"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /** @example {} */
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            /** @description Sessão encerrada com sucesso. */
+            204: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["ForbiddenOrigin"];
         };
     };
     getPurchaseQueueStatus: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Quando `true` ou `1`, ignora o cache curto e consulta diretamente o RabbitMQ. */
+                fresh?: boolean;
+            };
             header?: never;
             path?: never;
             cookie?: never;
         };
         requestBody?: never;
         responses: {
-            /** @description Conexão com o RabbitMQ e contagens de mensagens prontas. Não mede a atividade do worker. */
+            /** @description Estado do RabbitMQ (`online` com contagens ou `offline` com valores nulos). */
             200: {
                 headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": {
                         /** @constant */
                         status: "online";
+                        /** @description Mensagens prontas em `purchase_events`. */
                         pending: number;
+                        /** @description Mensagens na fila de falhas `failed_purchase_events`. */
                         failed: number;
                     } | {
                         /** @constant */
@@ -391,8 +809,8 @@ export interface operations {
                     };
                 };
             };
-            401: components["responses"]["Error"];
-            403: components["responses"]["Error"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
         };
     };
     getIntegrationStatus: {
@@ -404,18 +822,40 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Última entrega autenticada e último processamento concluído do WooCommerce. Um registro nulo indica ausência de observação quando a consulta está disponível. */
+            /** @description Diagnóstico de observabilidade da integração WooCommerce. */
             200: {
                 headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "webhook": {
+                     *         "status": "observed",
+                     *         "lastDelivery": {
+                     *           "occurredAt": "2026-12-10T17:45:00.123456Z",
+                     *           "outcome": "queued"
+                     *         }
+                     *       },
+                     *       "worker": {
+                     *         "status": "observed",
+                     *         "lastProcessing": {
+                     *           "occurredAt": "2026-12-10T17:45:02.654321Z",
+                     *           "outcome": "created"
+                     *         }
+                     *       }
+                     *     }
+                     */
                     "application/json": {
                         webhook: {
                             /** @enum {string} */
                             status: "observed" | "unavailable";
                             lastDelivery: null | {
-                                /** Format: date-time */
+                                /**
+                                 * Format: date-time
+                                 * @example 2026-12-10T17:45:00.123456Z
+                                 */
                                 occurredAt: string;
                                 /** @enum {string} */
                                 outcome: "queued" | "ignored" | "invalid_order" | "publish_failed";
@@ -425,66 +865,20 @@ export interface operations {
                             /** @enum {string} */
                             status: "observed" | "unavailable";
                             lastProcessing: null | {
-                                /** Format: date-time */
+                                /**
+                                 * Format: date-time
+                                 * @example 2026-12-10T17:45:02.654321Z
+                                 */
                                 occurredAt: string;
                                 /** @enum {string} */
-                                outcome: "created" | "duplicate";
+                                outcome: "created" | "duplicate" | "cancelled";
                             };
                         };
                     };
                 };
             };
-            401: components["responses"]["Error"];
-            403: components["responses"]["Error"];
-        };
-    };
-    login: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": {
-                    username: string;
-                    /** Format: password */
-                    password: string;
-                };
-            };
-        };
-        responses: {
-            /** @description Sessão iniciada */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: components["responses"]["Error"];
-            403: components["responses"]["Error"];
-            429: components["responses"]["Error"];
-        };
-    };
-    logout: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Sessão encerrada */
-            204: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-            401: components["responses"]["Error"];
-            403: components["responses"]["Error"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
         };
     };
     registerPurchase: {
@@ -494,85 +888,230 @@ export interface operations {
             path?: never;
             cookie?: never;
         };
+        /** @description Dados completos da compra em centavos inteiros de BRL. */
         requestBody: {
             content: {
+                /**
+                 * @example {
+                 *       "reference": "demo-001",
+                 *       "purchasedAt": "2026-12-10T10:00:00-04:00",
+                 *       "totalCents": 2200,
+                 *       "discountCents": 300,
+                 *       "customer": {
+                 *         "name": "Camila Nogueira",
+                 *         "email": "camila.nogueira@example.test",
+                 *         "cpf": "529.982.247-25"
+                 *       },
+                 *       "items": [
+                 *         {
+                 *           "name": "Cabo USB-C",
+                 *           "quantity": 2,
+                 *           "unitPriceCents": 1000
+                 *         },
+                 *         {
+                 *           "name": "Suporte de mesa",
+                 *           "quantity": 1,
+                 *           "unitPriceCents": 500
+                 *         }
+                 *       ],
+                 *       "notes": "Produto enviado para o cliente por SEDEX"
+                 *     }
+                 */
                 "application/json": components["schemas"]["PurchaseInput"];
             };
         };
         responses: {
-            /** @description A referência já foi registrada */
+            /** @description Referência já registrada anteriormente; devolve o ID original sem duplicar dados. */
             200: {
                 headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "id": 42,
+                     *       "reference": "demo-001",
+                     *       "created": false
+                     *     }
+                     */
                     "application/json": components["schemas"]["RegistrationResult"];
                 };
             };
-            /** @description Compra registrada */
+            /** @description Compra registrada com sucesso. */
             201: {
                 headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "id": 42,
+                     *       "reference": "demo-001",
+                     *       "created": true
+                     *     }
+                     */
                     "application/json": components["schemas"]["RegistrationResult"];
                 };
             };
-            400: components["responses"]["Error"];
-            401: components["responses"]["Error"];
-            422: components["responses"]["Error"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationError"];
+            429: components["responses"]["TooManyRequests"];
+        };
+    };
+    getPurchaseDetail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Identificador numérico da compra. */
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Detalhes completos da compra confirmada. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "id": 42,
+                     *       "reference": "demo-001",
+                     *       "purchasedAt": "2026-12-10T14:00:00.000000Z",
+                     *       "totalCents": 2200,
+                     *       "discountCents": 300,
+                     *       "customerName": "Camila Nogueira",
+                     *       "itemCount": 3,
+                     *       "notes": "Produto enviado para o cliente por SEDEX",
+                     *       "items": [
+                     *         {
+                     *           "name": "Cabo USB-C",
+                     *           "quantity": 2,
+                     *           "unitPriceCents": 1000,
+                     *           "subtotalCents": 2000
+                     *         },
+                     *         {
+                     *           "name": "Suporte de mesa",
+                     *           "quantity": 1,
+                     *           "unitPriceCents": 500,
+                     *           "subtotalCents": 500
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["PurchaseDetail"];
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["Forbidden"];
+            404: components["responses"]["NotFound"];
         };
     };
     searchPurchases: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                Origin: components["parameters"]["DashboardOriginHeader"];
+            };
             path?: never;
             cookie?: never;
         };
         requestBody: components["requestBodies"]["PurchaseFilters"];
         responses: {
-            /** @description Compras da página, ordenadas da mais recente para a mais antiga */
+            /** @description Página de compras filtradas com metadados de paginação e `snapshotMaxId`. */
             200: {
                 headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": 42,
+                     *           "reference": "demo-001",
+                     *           "purchasedAt": "2026-12-10T14:00:00.000000Z",
+                     *           "totalCents": 2200,
+                     *           "discountCents": 300,
+                     *           "customerName": "Camila Nogueira",
+                     *           "itemCount": 3
+                     *         }
+                     *       ],
+                     *       "pagination": {
+                     *         "page": 1,
+                     *         "pageSize": 10,
+                     *         "totalItems": 1,
+                     *         "totalPages": 1
+                     *       },
+                     *       "snapshotMaxId": 42
+                     *     }
+                     */
                     "application/json": components["schemas"]["PurchasePage"];
                 };
             };
-            400: components["responses"]["Error"];
-            401: components["responses"]["Error"];
-            422: components["responses"]["Error"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["ForbiddenOrigin"];
+            422: components["responses"]["ValidationError"];
         };
     };
     summarizePurchases: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                Origin: components["parameters"]["DashboardOriginHeader"];
+            };
             path?: never;
             cookie?: never;
         };
         requestBody: components["requestBodies"]["PurchaseFilters"];
         responses: {
-            /** @description Indicadores globais das compras que atendem aos filtros */
+            /** @description Indicadores globais agregados para o conjunto filtrado. */
             200: {
                 headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "purchaseCount": 18,
+                     *       "totalCents": 635200,
+                     *       "averageCents": 35289,
+                     *       "discountTotalCents": 53300,
+                     *       "discountAverageCents": 2961,
+                     *       "productTotalCents": 688500,
+                     *       "productAverageCents": 38250
+                     *     }
+                     */
                     "application/json": components["schemas"]["PurchaseSummary"];
                 };
             };
-            400: components["responses"]["Error"];
-            401: components["responses"]["Error"];
-            422: components["responses"]["Error"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["ForbiddenOrigin"];
+            422: components["responses"]["ValidationError"];
         };
     };
     breakDownPurchases: {
         parameters: {
             query?: never;
-            header?: never;
+            header: {
+                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                Origin: components["parameters"]["DashboardOriginHeader"];
+            };
             path?: never;
             cookie?: never;
         };
@@ -582,63 +1121,214 @@ export interface operations {
             };
         };
         responses: {
-            /** @description Visão agrupada e paginada das compras filtradas */
+            /** @description Visão agrupada e paginada das compras filtradas. */
             200: {
                 headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "items": [
+                     *         {
+                     *           "id": 1,
+                     *           "name": "Camila Nogueira",
+                     *           "purchaseCount": 4,
+                     *           "totalCents": 162600,
+                     *           "averageCents": 40650
+                     *         }
+                     *       ],
+                     *       "pagination": {
+                     *         "page": 1,
+                     *         "pageSize": 10,
+                     *         "totalItems": 5,
+                     *         "totalPages": 1
+                     *       },
+                     *       "snapshotMaxId": 42
+                     *     }
+                     */
                     "application/json": components["schemas"]["BreakdownPage"];
                 };
             };
-            400: components["responses"]["Error"];
-            401: components["responses"]["Error"];
-            422: components["responses"]["Error"];
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["ForbiddenOrigin"];
+            422: components["responses"]["ValidationError"];
         };
     };
-    receiveWooCommerceOrder: {
+    getPurchaseTrend: {
         parameters: {
             query?: never;
             header: {
-                "X-WC-Webhook-Topic": "order.updated";
+                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                Origin: components["parameters"]["DashboardOriginHeader"];
             };
             path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
+                /**
+                 * @example {
+                 *       "period": "30d",
+                 *       "dateFrom": "2026-11-11",
+                 *       "dateTo": "2026-12-10"
+                 *     }
+                 */
+                "application/json": components["schemas"]["TrendInput"];
+            };
+        };
+        responses: {
+            /** @description Série temporal agregada por intervalo. */
+            200: {
+                headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    /**
+                     * @example {
+                     *       "points": [
+                     *         {
+                     *           "dateFrom": "2026-11-11",
+                     *           "dateTo": "2026-11-15",
+                     *           "grossCents": 45000,
+                     *           "discountCents": 3000
+                     *         },
+                     *         {
+                     *           "dateFrom": "2026-11-16",
+                     *           "dateTo": "2026-11-20",
+                     *           "grossCents": 37800,
+                     *           "discountCents": 4000
+                     *         },
+                     *         {
+                     *           "dateFrom": "2026-11-21",
+                     *           "dateTo": "2026-11-25",
+                     *           "grossCents": 35800,
+                     *           "discountCents": 1800
+                     *         },
+                     *         {
+                     *           "dateFrom": "2026-11-26",
+                     *           "dateTo": "2026-11-30",
+                     *           "grossCents": 61300,
+                     *           "discountCents": 6000
+                     *         },
+                     *         {
+                     *           "dateFrom": "2026-12-01",
+                     *           "dateTo": "2026-12-05",
+                     *           "grossCents": 64300,
+                     *           "discountCents": 3000
+                     *         },
+                     *         {
+                     *           "dateFrom": "2026-12-06",
+                     *           "dateTo": "2026-12-10",
+                     *           "grossCents": 106100,
+                     *           "discountCents": 8500
+                     *         }
+                     *       ]
+                     *     }
+                     */
+                    "application/json": components["schemas"]["TrendResult"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["ForbiddenOrigin"];
+            422: components["responses"]["ValidationError"];
+        };
+    };
+    receiveWooCommerceOrder: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Tópico do evento enviado pelo WooCommerce. */
+                "X-WC-Webhook-Topic": "order.updated";
+                /** @description Identificador hexadecimal de 32 caracteres da entrega (usado nos logs estruturados). */
+                "X-WC-Webhook-Delivery-ID"?: string;
+            };
+            path?: never;
+            cookie?: never;
+        };
+        /** @description Payload JSON padrão da API v3 do WooCommerce para `order.updated`. */
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "id": 123,
+                 *       "status": "processing",
+                 *       "currency": "BRL",
+                 *       "date_created_gmt": "2026-12-10T14:00:00",
+                 *       "total": "13.50",
+                 *       "discount_total": "1.50",
+                 *       "billing": {
+                 *         "first_name": "Camila",
+                 *         "last_name": "Nogueira",
+                 *         "email": "checkout@example.test"
+                 *       },
+                 *       "line_items": [
+                 *         {
+                 *           "name": "Cabo USB-C",
+                 *           "quantity": 1,
+                 *           "subtotal": "10.00"
+                 *         },
+                 *         {
+                 *           "name": "Suporte de mesa",
+                 *           "quantity": 1,
+                 *           "subtotal": "5.00"
+                 *         }
+                 *       ],
+                 *       "meta_data": [
+                 *         {
+                 *           "key": "_wc_other/arctron/cpf",
+                 *           "value": "529.982.247-25"
+                 *         }
+                 *       ],
+                 *       "customer_note": "Entregar em horário comercial."
+                 *     }
+                 */
                 "application/json": {
                     [key: string]: unknown;
                 };
             };
         };
         responses: {
-            /** @description Pedido aceito na fila para processamento assíncrono */
+            /** @description Evento aceito e confirmado na fila RabbitMQ para processamento assíncrono. */
             202: {
                 headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            /** @description Evento ignorado pelo status do pedido */
+            /** @description Evento autenticado e ignorado conforme o status do pedido. */
             204: {
                 headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
                     [name: string]: unknown;
                 };
                 content?: never;
             };
-            400: components["responses"]["Error"];
-            401: components["responses"]["Error"];
-            413: components["responses"]["Error"];
-            415: components["responses"]["Error"];
-            422: components["responses"]["Error"];
-            /** @description A publicação no RabbitMQ não foi confirmada */
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            413: components["responses"]["PayloadTooLarge"];
+            415: components["responses"]["UnsupportedMediaType"];
+            422: components["responses"]["ValidationError"];
+            429: components["responses"]["TooManyRequests"];
+            /** @description A publicação no RabbitMQ não foi confirmada pelo broker. */
             503: {
                 headers: {
+                    "X-Request-Id": components["headers"]["RequestId"];
+                    /** @description Tempo sugerido em segundos antes de tentar novamente. */
                     "Retry-After"?: number;
                     [name: string]: unknown;
                 };
                 content: {
+                    /**
+                     * @example {
+                     *       "message": "Não foi possível processar a requisição."
+                     *     }
+                     */
                     "application/json": components["schemas"]["ApiError"];
                 };
             };

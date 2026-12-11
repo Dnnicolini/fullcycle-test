@@ -1,6 +1,7 @@
 .local/
 .env
 .env.*
+!.env.example
 /frontend/node_modules/
 /frontend/.next/
 /frontend/AGENTS.md

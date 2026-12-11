@@ -2,37 +2,178 @@ openapi: 3.1.0
 info:
   title: Arctron API
   version: 1.0.0
-  description: Registro e consulta de compras em BRL. Valores monetários são inteiros em centavos. Envie corpos JSON de até 1 MiB.
+  summary: API REST de registro, consulta analítica e integração de compras em BRL.
+  description: |
+    API do painel analítico **Arctron** para registro transacional de compras, consultas filtradas, agregações de negócio e integração assíncrona com e-commerce (WooCommerce via RabbitMQ).
+
+    ### Convenções Gerais
+    - **Valores monetários:** todos os valores trafegam em **centavos inteiros (`integer`) de BRL** (`R$ 22,00` = `2200`).
+    - **Datas e fuso horário:** timestamps em ISO 8601 com fuso horário; filtros de data (`dateFrom`, `dateTo`) são **dias inclusivos** no fuso configurado em `APP_TIMEZONE` (padrão `America/Porto_Velho`).
+    - **Limite de payload:** requisições `POST` devem enviar `Content-Type: application/json` e corpo de até **1 MiB** (`1048576` bytes).
+    - **Idempotência na escrita:** o campo `reference` é único no PostgreSQL. Um reenvio válido da mesma referência retorna `200` com `created: false` e o `id` original, sem duplicar itens ou clientes.
+    - **Correlação e observabilidade:** todas as respostas incluem o cabeçalho `X-Request-Id` (ecoando o enviado pelo cliente quando válido ou gerando um novo identificador hexadecimal).
+    - **Segurança e LGPD:**
+      - Consultas usam `POST` com corpo JSON para manter CPF, e-mail e nome fora de URLs e logs de acesso.
+      - CPF nunca é armazenado em texto claro na base analítica (apenas blind index HMAC-SHA256) e nem CPF nem e-mail são retornados nas respostas.
+      - Respostas com dados incluem `Cache-Control: no-store, private` e `X-Content-Type-Options: nosniff`.
+      - Consultas com filtros pessoais registram trilha de auditoria (`audit_logs`) contendo apenas ator, ação, nomes dos campos consultados e `correlationId`.
+      - Rotas `POST` autenticadas por sessão exigem o cabeçalho `Origin` exatamente igual a `DASHBOARD_ORIGIN`.
+  contact:
+    name: Engenharia Arctron
+servers:
+  - url: /
+    description: Mesma origem atual (evita CORS ao testar diretamente pelo Swagger UI)
+  - url: http://127.0.0.1:3100
+    description: Via Proxy do Dashboard Next.js (mesma origem do cookie de sessão — recomendado para testar rotas do painel)
+  - url: http://127.0.0.1:8180
+    description: API Symfony direta (ideal para testar escrita Bearer, webhook HMAC e healthcheck)
+tags:
+  - name: Sistema
+    description: Verificação de saúde e documentação interativa do contrato da API.
+  - name: Sessão do Dashboard
+    description: Autenticação baseada em cookie HttpOnly com sessão persistida no PostgreSQL (`sessions`) e proteção contra força bruta (`login_throttling`).
+  - name: Compras — Escrita
+    description: Registro transacional e idempotente de compras via token Bearer (com rate limiting por IP).
+  - name: Compras — Consultas e Análises
+    description: Listagem paginada, detalhe completo (itens e observações), indicadores globais, agrupamentos por cliente/produto e série temporal em consulta única.
+  - name: Integrações e Mensageria
+    description: Recepção de webhooks assinados do WooCommerce e diagnóstico operacional do RabbitMQ e do worker.
+
 paths:
   /api/health:
     get:
+      tags: [Sistema]
       operationId: health
+      summary: Verifica saúde da API e conectividade com o PostgreSQL
+      description: Endpoint público utilizado por healthchecks do Docker e monitoramento de prontidão (`SELECT 1` no PostgreSQL).
       responses:
         '200':
-          description: Conexão com o banco disponível
+          description: Conexão com o PostgreSQL disponível.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
           content:
             application/json:
               schema:
                 type: object
                 required: [status]
                 properties:
-                  status: {type: string, const: ok}
-        '503': {description: Banco indisponível}
+                  status: {type: string, const: ok, example: ok}
+              example:
+                status: ok
+        '503':
+          description: Banco de dados PostgreSQL indisponível.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/ApiError'}
+              example:
+                message: Banco de dados indisponível.
+
+  /api/dashboard/login:
+    post:
+      tags: [Sessão do Dashboard]
+      operationId: login
+      summary: Inicia sessão do operador no dashboard
+      description: |
+        Autentica o operador via JSON Login do Symfony Security e emite o cookie `arctron_session` (`HttpOnly`, `SameSite=Lax`, `Path=/`).
+        Exige cabeçalho `Origin` igual a `DASHBOARD_ORIGIN` e aplica limitação de **5 tentativas por minuto** (`429`).
+      parameters:
+        - $ref: '#/components/parameters/DashboardOriginHeader'
+      requestBody:
+        required: true
+        description: Credenciais do operador do painel.
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [username, password]
+              properties:
+                username:
+                  type: string
+                  description: Nome de uma conta ativa do painel provisionada por `app:seed-users`.
+                  example: operador
+                password:
+                  type: string
+                  format: password
+                  description: Senha do operador.
+                  example: senha-local-gerada-pelo-setup
+      responses:
+        '204':
+          description: Sessão iniciada com sucesso (cookie `arctron_session` enviado em `Set-Cookie`).
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
+            Set-Cookie:
+              description: Cookie de sessão HttpOnly, SameSite=Lax, Path=/.
+              schema: {type: string}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/ForbiddenOrigin'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+
   /api/dashboard/session:
     get:
+      tags: [Sessão do Dashboard]
       operationId: checkDashboardSession
+      summary: Valida se a sessão atual do operador está ativa
+      description: Usado tanto pelo Server Component do Next.js (validação SSR sem flash) quanto pelo cliente em caso de fallback.
       security: [{DashboardSession: []}]
       responses:
-        '204': {description: Sessão de leitura ativa}
-        '401': {$ref: '#/components/responses/Error'}
-        '403': {$ref: '#/components/responses/Error'}
+        '204':
+          description: Sessão de leitura válida e ativa.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+
+  /api/dashboard/logout:
+    post:
+      tags: [Sessão do Dashboard]
+      operationId: logout
+      summary: Encerra a sessão ativa do operador
+      description: Remove o token de segurança e invalida o registro correspondente na tabela `sessions` do PostgreSQL. Exige cabeçalho `Origin`.
+      security: [{DashboardSession: []}]
+      parameters:
+        - $ref: '#/components/parameters/DashboardOriginHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+            example: {}
+      responses:
+        '204':
+          description: Sessão encerrada com sucesso.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/ForbiddenOrigin'}
+
   /api/dashboard/queue:
     get:
+      tags: [Integrações e Mensageria]
       operationId: getPurchaseQueueStatus
+      summary: Consulta conectividade e contagens das filas no RabbitMQ
+      description: |
+        Informa se o broker RabbitMQ está acessível e quantas mensagens estão prontas em `purchase_events` (`pending`) e na DLQ `failed_purchase_events` (`failed`).
+        Não mede atividade do worker nem mensagens em voo/delay de retentativa.
+        Por padrão utiliza cache curto de **5 segundos** (`QUEUE_STATUS_CACHE_TTL`) para proteger o broker; envie `?fresh=1` para consultar diretamente.
       security: [{DashboardSession: []}]
+      parameters:
+        - name: fresh
+          in: query
+          required: false
+          description: Quando `true` ou `1`, ignora o cache curto e consulta diretamente o RabbitMQ.
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
-          description: Conexão com o RabbitMQ e contagens de mensagens prontas. Não mede a atividade do worker.
+          description: Estado do RabbitMQ (`online` com contagens ou `offline` com valores nulos).
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
           content:
             application/json:
               schema:
@@ -41,23 +182,38 @@ paths:
                     required: [status, pending, failed]
                     properties:
                       status: {type: string, const: online}
-                      pending: {type: integer, minimum: 0}
-                      failed: {type: integer, minimum: 0}
+                      pending: {type: integer, minimum: 0, description: Mensagens prontas em `purchase_events`.}
+                      failed: {type: integer, minimum: 0, description: Mensagens na fila de falhas `failed_purchase_events`.}
                   - type: object
                     required: [status, pending, failed]
                     properties:
                       status: {type: string, const: offline}
                       pending: {type: 'null'}
                       failed: {type: 'null'}
-        '401': {$ref: '#/components/responses/Error'}
-        '403': {$ref: '#/components/responses/Error'}
+              examples:
+                online:
+                  summary: RabbitMQ acessível
+                  value: {status: online, pending: 2, failed: 0}
+                offline:
+                  summary: RabbitMQ indisponível
+                  value: {status: offline, pending: null, failed: null}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+
   /api/dashboard/integrations:
     get:
+      tags: [Integrações e Mensageria]
       operationId: getIntegrationStatus
+      summary: Consulta última atividade do webhook e do worker WooCommerce
+      description: |
+        Retorna o último contato autenticado recebido pelo webhook e o último processamento concluído pelo `purchase-worker` na tabela `integration_activity`.
+        Um valor `null` com `status: observed` indica que nenhum evento foi observado ainda.
       security: [{DashboardSession: []}]
       responses:
         '200':
-          description: Última entrega autenticada e último processamento concluído do WooCommerce. Um registro nulo indica ausência de observação quando a consulta está disponível.
+          description: Diagnóstico de observabilidade da integração WooCommerce.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
           content:
             application/json:
               schema:
@@ -75,7 +231,7 @@ paths:
                           - type: object
                             required: [occurredAt, outcome]
                             properties:
-                              occurredAt: {type: string, format: date-time}
+                              occurredAt: {type: string, format: date-time, example: '2026-12-10T17:45:00.123456Z'}
                               outcome: {type: string, enum: [queued, ignored, invalid_order, publish_failed]}
                   worker:
                     type: object
@@ -88,201 +244,550 @@ paths:
                           - type: object
                             required: [occurredAt, outcome]
                             properties:
-                              occurredAt: {type: string, format: date-time}
-                              outcome: {type: string, enum: [created, duplicate]}
-        '401': {$ref: '#/components/responses/Error'}
-        '403': {$ref: '#/components/responses/Error'}
-  /api/dashboard/login:
-    post:
-      operationId: login
-      description: Requer a origem exata do dashboard e inicia a sessão por cookie.
-      requestBody:
-        required: true
-        content:
-          application/json:
-            schema:
-              type: object
-              required: [username, password]
-              properties:
-                username: {type: string}
-                password: {type: string, format: password}
-      responses:
-        '204': {description: Sessão iniciada}
-        '401': {$ref: '#/components/responses/Error'}
-        '403': {$ref: '#/components/responses/Error'}
-        '429': {$ref: '#/components/responses/Error'}
-  /api/dashboard/logout:
-    post:
-      operationId: logout
-      security: [{DashboardSession: []}]
-      responses:
-        '204': {description: Sessão encerrada}
-        '401': {$ref: '#/components/responses/Error'}
-        '403': {$ref: '#/components/responses/Error'}
+                              occurredAt: {type: string, format: date-time, example: '2026-12-10T17:45:02.654321Z'}
+                              outcome: {type: string, enum: [created, duplicate, cancelled]}
+              example:
+                webhook:
+                  status: observed
+                  lastDelivery:
+                    occurredAt: '2026-12-10T17:45:00.123456Z'
+                    outcome: queued
+                worker:
+                  status: observed
+                  lastProcessing:
+                    occurredAt: '2026-12-10T17:45:02.654321Z'
+                    outcome: created
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+
   /api/purchases:
     post:
+      tags: [Compras — Escrita]
       operationId: registerPurchase
+      summary: Registra uma nova compra de forma transacional e idempotente
+      description: |
+        Processa e grava uma compra (cliente via blind index de CPF, compra com `item_count` denormalizado, produtos normalizados e itens) em uma única transação no PostgreSQL.
+        - **Idempotência:** reenviar a mesma `reference` retorna `200` com `created: false` e o `id` original.
+        - **Prefixo reservado:** referências iniciadas por `woo:` são reservadas ao webhook do WooCommerce e retornam `422`.
+        - **Rate limiting:** 120 requisições/minuto por IP (`429`).
       security: [{PurchaseWriter: []}]
       requestBody:
         required: true
+        description: Dados completos da compra em centavos inteiros de BRL.
         content:
           application/json:
             schema: {$ref: '#/components/schemas/PurchaseInput'}
+            example:
+              reference: demo-001
+              purchasedAt: '2026-12-10T10:00:00-04:00'
+              totalCents: 2200
+              discountCents: 300
+              customer:
+                name: Camila Nogueira
+                email: camila.nogueira@example.test
+                cpf: 529.982.247-25
+              items:
+                - name: Cabo USB-C
+                  quantity: 2
+                  unitPriceCents: 1000
+                - name: Suporte de mesa
+                  quantity: 1
+                  unitPriceCents: 500
+              notes: Produto enviado para o cliente por SEDEX
+      responses:
+        '201':
+          description: Compra registrada com sucesso.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RegistrationResult'}
+              example: {id: 42, reference: demo-001, created: true}
+        '200':
+          description: Referência já registrada anteriormente; devolve o ID original sem duplicar dados.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/RegistrationResult'}
+              example: {id: 42, reference: demo-001, created: false}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+
+  /api/purchases/{id}:
+    get:
+      tags: [Compras — Consultas e Análises]
+      operationId: getPurchaseDetail
+      summary: Obtém detalhes completos de uma compra confirmada
+      description: Retorna os dados da compra, a lista detalhada de produtos (quantidade, valor unitário e subtotal) e as observações (`notes`). CPF e e-mail do cliente são omitidos por LGPD. Compras inexistentes ou canceladas retornam `404`.
+      security: [{DashboardSession: []}]
+      parameters:
+        - name: id
+          in: path
+          required: true
+          description: Identificador numérico da compra.
+          schema: {type: integer, minimum: 1, example: 42}
       responses:
         '200':
-          description: A referência já foi registrada
+          description: Detalhes completos da compra confirmada.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/RegistrationResult'}
-        '201':
-          description: Compra registrada
-          content:
-            application/json:
-              schema: {$ref: '#/components/schemas/RegistrationResult'}
-        '400': {$ref: '#/components/responses/Error'}
-        '401': {$ref: '#/components/responses/Error'}
-        '422': {$ref: '#/components/responses/Error'}
+              schema: {$ref: '#/components/schemas/PurchaseDetail'}
+              example:
+                id: 42
+                reference: demo-001
+                purchasedAt: '2026-12-10T14:00:00.000000Z'
+                totalCents: 2200
+                discountCents: 300
+                customerName: Camila Nogueira
+                itemCount: 3
+                notes: Produto enviado para o cliente por SEDEX
+                items:
+                  - name: Cabo USB-C
+                    quantity: 2
+                    unitPriceCents: 1000
+                    subtotalCents: 2000
+                  - name: Suporte de mesa
+                    quantity: 1
+                    unitPriceCents: 500
+                    subtotalCents: 500
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/Forbidden'}
+        '404': {$ref: '#/components/responses/NotFound'}
+
   /api/purchases/search:
     post:
+      tags: [Compras — Consultas e Análises]
       operationId: searchPurchases
+      summary: Pesquisa e pagina compras confirmadas com filtros combináveis
+      description: |
+        Lista compras confirmadas ordenadas da mais recente para a mais antiga (`purchased_at DESC, id DESC`) em um único snapshot MVCC, retornando `snapshotMaxId` para paginação consistente em exportações (envie `maxId` nas páginas seguintes).
+        Filtros por `customerCpf`, `customerEmail` ou `customerName` geram evento na trilha `audit_logs` sem armazenar valores pessoais.
       security: [{DashboardSession: []}]
+      parameters:
+        - $ref: '#/components/parameters/DashboardOriginHeader'
       requestBody:
         $ref: '#/components/requestBodies/PurchaseFilters'
       responses:
         '200':
-          description: Compras da página, ordenadas da mais recente para a mais antiga
+          description: Página de compras filtradas com metadados de paginação e `snapshotMaxId`.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/PurchasePage'}
-        '400': {$ref: '#/components/responses/Error'}
-        '401': {$ref: '#/components/responses/Error'}
-        '422': {$ref: '#/components/responses/Error'}
+              example:
+                items:
+                  - id: 42
+                    reference: demo-001
+                    purchasedAt: '2026-12-10T14:00:00.000000Z'
+                    totalCents: 2200
+                    discountCents: 300
+                    customerName: Camila Nogueira
+                    itemCount: 3
+                pagination:
+                  page: 1
+                  pageSize: 10
+                  totalItems: 1
+                  totalPages: 1
+                snapshotMaxId: 42
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/ForbiddenOrigin'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+
   /api/purchases/summary:
     post:
+      tags: [Compras — Consultas e Análises]
       operationId: summarizePurchases
+      summary: Calcula indicadores agregados globais das compras filtradas
+      description: Retorna quantidade de compras, total e média de compras, total e média de descontos, e total bruto e média de produtos. Quando `purchaseCount` é `0`, as médias retornam `null`.
       security: [{DashboardSession: []}]
+      parameters:
+        - $ref: '#/components/parameters/DashboardOriginHeader'
       requestBody:
         $ref: '#/components/requestBodies/PurchaseFilters'
       responses:
         '200':
-          description: Indicadores globais das compras que atendem aos filtros
+          description: Indicadores globais agregados para o conjunto filtrado.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/PurchaseSummary'}
-        '400': {$ref: '#/components/responses/Error'}
-        '401': {$ref: '#/components/responses/Error'}
-        '422': {$ref: '#/components/responses/Error'}
+              example:
+                purchaseCount: 18
+                totalCents: 635200
+                averageCents: 35289
+                discountTotalCents: 53300
+                discountAverageCents: 2961
+                productTotalCents: 688500
+                productAverageCents: 38250
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/ForbiddenOrigin'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+
   /api/purchases/breakdown:
     post:
+      tags: [Compras — Consultas e Análises]
       operationId: breakDownPurchases
+      summary: Agrupa totais e médias por cliente ou por produto
+      description: |
+        Retorna visão agrupada e paginada ordenada por maior valor total (`total_cents DESC, id ASC`):
+        - `groupBy: customer`: soma `total_cents` das compras de cada cliente e divide pela sua quantidade de compras.
+        - `groupBy: product`: soma `subtotal_cents` do produto e divide pela quantidade de compras distintas em que aparece.
       security: [{DashboardSession: []}]
+      parameters:
+        - $ref: '#/components/parameters/DashboardOriginHeader'
       requestBody:
         required: true
         content:
           application/json:
             schema: {$ref: '#/components/schemas/BreakdownInput'}
+            examples:
+              porCliente:
+                summary: Totais por cliente
+                value: {groupBy: customer, dateFrom: '2026-11-11', dateTo: '2026-12-10', page: 1, pageSize: 10}
+              porProduto:
+                summary: Totais por produto
+                value: {groupBy: product, dateFrom: '2026-11-11', dateTo: '2026-12-10', page: 1, pageSize: 10}
       responses:
         '200':
-          description: Visão agrupada e paginada das compras filtradas
+          description: Visão agrupada e paginada das compras filtradas.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/BreakdownPage'}
-        '400': {$ref: '#/components/responses/Error'}
-        '401': {$ref: '#/components/responses/Error'}
-        '422': {$ref: '#/components/responses/Error'}
+              example:
+                items:
+                  - id: 1
+                    name: Camila Nogueira
+                    purchaseCount: 4
+                    totalCents: 162600
+                    averageCents: 40650
+                pagination:
+                  page: 1
+                  pageSize: 10
+                  totalItems: 5
+                  totalPages: 1
+                snapshotMaxId: 42
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/ForbiddenOrigin'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+
+  /api/purchases/trend:
+    post:
+      tags: [Compras — Consultas e Análises]
+      operationId: getPurchaseTrend
+      summary: Retorna série temporal agregada em até 6 intervalos
+      description: |
+        Calcula em uma única consulta PostgreSQL o valor bruto dos produtos (`grossCents`) e os descontos (`discountCents`) distribuídos em até 6 baldes temporais no fuso configurado (`APP_TIMEZONE`).
+        Substitui múltiplas chamadas paralelas ao endpoint `/summary`.
+      security: [{DashboardSession: []}]
+      parameters:
+        - $ref: '#/components/parameters/DashboardOriginHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/TrendInput'}
+            example:
+              period: 30d
+              dateFrom: '2026-11-11'
+              dateTo: '2026-12-10'
+      responses:
+        '200':
+          description: Série temporal agregada por intervalo.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/TrendResult'}
+              example:
+                points:
+                  - {dateFrom: '2026-11-11', dateTo: '2026-11-15', grossCents: 45000, discountCents: 3000}
+                  - {dateFrom: '2026-11-16', dateTo: '2026-11-20', grossCents: 37800, discountCents: 4000}
+                  - {dateFrom: '2026-11-21', dateTo: '2026-11-25', grossCents: 35800, discountCents: 1800}
+                  - {dateFrom: '2026-11-26', dateTo: '2026-11-30', grossCents: 61300, discountCents: 6000}
+                  - {dateFrom: '2026-12-01', dateTo: '2026-12-05', grossCents: 64300, discountCents: 3000}
+                  - {dateFrom: '2026-12-06', dateTo: '2026-12-10', grossCents: 106100, discountCents: 8500}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/ForbiddenOrigin'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+
   /api/webhooks/woocommerce:
     post:
+      tags: [Integrações e Mensageria]
       operationId: receiveWooCommerceOrder
+      summary: Recebe e enfileira eventos de pedidos do WooCommerce
+      description: |
+        Valida a assinatura HMAC-SHA256 sobre os bytes exatos do corpo (`X-WC-Webhook-Signature`) com rate limit de **240 req/min por IP**:
+        - `status` em `processing` ou `completed`: valida pedido BRL, cifra dados pessoais com `libsodium` (`QUEUE_ENCRYPTION_KEY`) e publica na fila `purchase_events` retornando `202`.
+        - `status` em `cancelled` ou `refunded`: enfileira comando de cancelamento da referência `woo:<id>` retornando `202`.
+        - Demais status (ex.: `pending`, `on-hold`): registra atividade `ignored` e retorna `204`.
+        - Falha ao confirmar publicação no RabbitMQ: registra `publish_failed` e retorna `503` com `Retry-After: 5`.
       security: [{WooCommerceSignature: []}]
       parameters:
         - name: X-WC-Webhook-Topic
           in: header
           required: true
+          description: Tópico do evento enviado pelo WooCommerce.
           schema: {type: string, const: order.updated}
+        - name: X-WC-Webhook-Delivery-ID
+          in: header
+          required: false
+          description: Identificador hexadecimal de 32 caracteres da entrega (usado nos logs estruturados).
+          schema: {type: string, pattern: '^[a-f0-9]{32}$', example: '0123456789abcdef0123456789abcdef'}
       requestBody:
         required: true
+        description: Payload JSON padrão da API v3 do WooCommerce para `order.updated`.
         content:
           application/json:
             schema:
               type: object
               required: [id, status]
               additionalProperties: true
+            example:
+              id: 123
+              status: processing
+              currency: BRL
+              date_created_gmt: '2026-12-10T14:00:00'
+              total: '13.50'
+              discount_total: '1.50'
+              billing:
+                first_name: Camila
+                last_name: Nogueira
+                email: checkout@example.test
+              line_items:
+                - name: Cabo USB-C
+                  quantity: 1
+                  subtotal: '10.00'
+                - name: Suporte de mesa
+                  quantity: 1
+                  subtotal: '5.00'
+              meta_data:
+                - key: _wc_other/arctron/cpf
+                  value: 529.982.247-25
+              customer_note: Entregar em horário comercial.
       responses:
-        '202': {description: Pedido aceito na fila para processamento assíncrono}
-        '204': {description: Evento ignorado pelo status do pedido}
-        '400': {$ref: '#/components/responses/Error'}
-        '401': {$ref: '#/components/responses/Error'}
-        '413': {$ref: '#/components/responses/Error'}
-        '415': {$ref: '#/components/responses/Error'}
-        '422': {$ref: '#/components/responses/Error'}
-        '503':
-          description: A publicação no RabbitMQ não foi confirmada
+        '202':
+          description: Evento aceito e confirmado na fila RabbitMQ para processamento assíncrono.
           headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
+        '204':
+          description: Evento autenticado e ignorado conforme o status do pedido.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '413': {$ref: '#/components/responses/PayloadTooLarge'}
+        '415': {$ref: '#/components/responses/UnsupportedMediaType'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
+        '503':
+          description: A publicação no RabbitMQ não foi confirmada pelo broker.
+          headers:
+            X-Request-Id: {$ref: '#/components/headers/RequestId'}
             Retry-After:
-              schema: {type: integer, minimum: 1}
+              description: Tempo sugerido em segundos antes de tentar novamente.
+              schema: {type: integer, minimum: 1, example: 5}
           content:
             application/json:
               schema: {$ref: '#/components/schemas/ApiError'}
+              example:
+                message: Não foi possível processar a requisição.
+
 components:
   securitySchemes:
     DashboardSession:
       type: apiKey
       in: cookie
       name: arctron_session
+      description: Cookie de sessão HttpOnly emitido por `POST /api/dashboard/login` e persistido na tabela `sessions` do PostgreSQL.
     PurchaseWriter:
       type: http
       scheme: bearer
+      bearerFormat: Opaque 64-hex token
+      description: 'Token de escrita configurado em `PURCHASE_WRITE_TOKEN` (enviado em `Authorization: Bearer <token>`).'
     WooCommerceSignature:
       type: apiKey
       in: header
       name: X-WC-Webhook-Signature
-      description: HMAC-SHA256 dos bytes exatos do corpo, em Base64.
+      description: HMAC-SHA256 dos bytes exatos do corpo usando `WOOCOMMERCE_WEBHOOK_SECRET`, codificado em Base64.
+
+  headers:
+    RequestId:
+      description: Identificador de correlação da requisição (propagado até os logs estruturados e mensagens do RabbitMQ).
+      schema:
+        type: string
+        example: d6eb0143efe31d812a416cc199a465a5
+
+  parameters:
+    DashboardOriginHeader:
+      name: Origin
+      in: header
+      required: true
+      description: Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF).
+      schema:
+        type: string
+        example: http://127.0.0.1:3100
+
   requestBodies:
     PurchaseFilters:
       required: true
+      description: Filtros combináveis enviados no corpo JSON (todos os campos são opcionais).
       content:
         application/json:
           schema: {$ref: '#/components/schemas/PurchaseFilters'}
+          example:
+            dateFrom: '2026-11-11'
+            dateTo: '2026-12-10'
+            page: 1
+            pageSize: 10
+
   responses:
     Error:
-      description: A requisição não pôde ser processada
+      description: A requisição não pôde ser processada.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/RequestId'}
       content:
         application/json:
           schema: {$ref: '#/components/schemas/ApiError'}
+    BadRequest:
+      description: Corpo JSON ausente ou malformado.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/RequestId'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+          example: {message: A requisição contém um JSON inválido.}
+    Unauthorized:
+      description: Credenciais, sessão, Bearer token ou assinatura HMAC ausentes ou inválidos.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/RequestId'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+          example: {message: Autenticação necessária.}
+    Forbidden:
+      description: Usuário autenticado sem permissão para o recurso.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/RequestId'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+          example: {message: Acesso não autorizado.}
+    ForbiddenOrigin:
+      description: Cabeçalho `Origin` ausente ou diferente de `DASHBOARD_ORIGIN`.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/RequestId'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+          example: {message: Origem não autorizada.}
+    NotFound:
+      description: Recurso não encontrado (ou compra cancelada).
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/RequestId'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+          example: {message: Endpoint não encontrado.}
+    PayloadTooLarge:
+      description: Corpo da requisição excede 1 MiB.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/RequestId'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+          example: {message: O corpo da requisição é muito grande.}
+    UnsupportedMediaType:
+      description: Cabeçalho `Content-Type` diferente de `application/json`.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/RequestId'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+          example: {message: Envie um corpo JSON.}
+    ValidationError:
+      description: Erro de validação nos campos informados (`errors` detalha cada campo).
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/RequestId'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+          example:
+            message: Revise os campos informados.
+            errors:
+              customer.cpf: Informe um CPF válido.
+    TooManyRequests:
+      description: Limite de requisições ou tentativas de login excedido.
+      headers:
+        X-Request-Id: {$ref: '#/components/headers/RequestId'}
+      content:
+        application/json:
+          schema: {$ref: '#/components/schemas/ApiError'}
+          example: {message: Muitas tentativas. Aguarde e tente novamente.}
+
   schemas:
     ApiError:
       type: object
       required: [message]
       properties:
-        message: {type: string}
+        message:
+          type: string
+          description: Mensagem resumida segura para exibição (sem stack traces ou PII).
         errors:
           type: object
+          description: Mapa opcional de erros de validação por campo (presente em respostas `422`).
           additionalProperties: {type: string}
     MoneyCents:
       type: integer
       minimum: 0
+      description: Valor monetário em centavos inteiros de BRL.
     InputMoneyCents:
       type: integer
       minimum: 0
       maximum: 1000000000
+      description: Valor monetário de entrada em centavos inteiros de BRL (até R$ 10.000.000,00).
     AverageCents:
       type: [integer, 'null']
       minimum: 0
+      description: Média arredondada em centavos inteiros de BRL (`null` quando não há compras).
     PurchaseInput:
       type: object
       required: [reference, purchasedAt, totalCents, discountCents, customer, items]
       properties:
-        reference: {type: string, minLength: 1, maxLength: 120, description: 'Referência única. Prefixo woo: reservado ao webhook.'}
-        purchasedAt: {type: string, format: date-time}
+        reference:
+          type: string
+          minLength: 1
+          maxLength: 120
+          description: 'Referência única da compra. O prefixo `woo:` é reservado ao webhook WooCommerce.'
+          example: demo-001
+        purchasedAt:
+          type: string
+          format: date-time
+          description: Data e hora da compra em ISO 8601 com fuso horário.
+          example: '2026-12-10T10:00:00-04:00'
         totalCents: {$ref: '#/components/schemas/InputMoneyCents'}
         discountCents: {$ref: '#/components/schemas/InputMoneyCents'}
         customer:
           type: object
           required: [name, email, cpf]
           properties:
-            name: {type: string, minLength: 1, maxLength: 200}
-            email: {type: string, format: email, maxLength: 254}
-            cpf: {type: string, description: CPF com ou sem pontuação}
+            name: {type: string, minLength: 1, maxLength: 200, example: Camila Nogueira}
+            email: {type: string, format: email, maxLength: 254, example: camila.nogueira@example.test}
+            cpf: {type: string, description: 'CPF válido com ou sem pontuação (armazenado apenas como HMAC-SHA256).', example: 529.982.247-25}
         items:
           type: array
           minItems: 1
@@ -291,30 +796,35 @@ components:
             type: object
             required: [name, quantity, unitPriceCents]
             properties:
-              name: {type: string, minLength: 1, maxLength: 200}
-              quantity: {type: integer, minimum: 1, maximum: 100000}
+              name: {type: string, minLength: 1, maxLength: 200, example: Cabo USB-C}
+              quantity: {type: integer, minimum: 1, maximum: 100000, example: 2}
               unitPriceCents: {$ref: '#/components/schemas/InputMoneyCents'}
-        notes: {type: [string, 'null'], maxLength: 2000}
+        notes:
+          type: [string, 'null']
+          maxLength: 2000
+          description: Observações livres sobre entrega ou atendimento.
+          example: Produto enviado para o cliente por SEDEX
     RegistrationResult:
       type: object
       required: [id, reference, created]
       properties:
-        id: {type: integer, minimum: 1}
-        reference: {type: string}
-        created: {type: boolean}
+        id: {type: integer, minimum: 1, example: 42}
+        reference: {type: string, example: demo-001}
+        created: {type: boolean, description: '`true` se criada agora; `false` se a referência já existia.', example: true}
     PurchaseFilters:
       type: object
       properties:
-        reference: {type: string}
-        customerName: {type: string, description: 'Trecho do nome, sem distinção de caixa'}
-        customerEmail: {type: string, format: email}
-        customerCpf: {type: string}
-        dateFrom: {type: string, format: date, description: Dia inicial inclusivo em America/Porto_Velho}
-        dateTo: {type: string, format: date, description: Dia final inclusivo em America/Porto_Velho}
+        reference: {type: string, description: Busca exata pela referência da compra.}
+        customerName: {type: string, description: 'Trecho do nome do cliente, sem distinção de caixa (indexado via `pg_trgm`).'}
+        customerEmail: {type: string, format: email, description: Busca exata pelo e-mail do cliente.}
+        customerCpf: {type: string, description: Busca exata por CPF (convertido em HMAC-SHA256 antes da consulta).}
+        dateFrom: {type: string, format: date, description: Dia inicial inclusivo no fuso configurado (`APP_TIMEZONE`).}
+        dateTo: {type: string, format: date, description: Dia final inclusivo no fuso configurado (`APP_TIMEZONE`).}
         minTotalCents: {$ref: '#/components/schemas/InputMoneyCents'}
         maxTotalCents: {$ref: '#/components/schemas/InputMoneyCents'}
         page: {type: integer, minimum: 1, maximum: 1000000, default: 1}
         pageSize: {type: integer, minimum: 1, maximum: 100, default: 20}
+        maxId: {type: integer, minimum: 1, description: Limite superior opcional de ID para paginação consistente (snapshot).}
     BreakdownInput:
       allOf:
         - $ref: '#/components/schemas/PurchaseFilters'
@@ -322,6 +832,12 @@ components:
           required: [groupBy]
           properties:
             groupBy: {type: string, enum: [customer, product]}
+    TrendInput:
+      allOf:
+        - $ref: '#/components/schemas/PurchaseFilters'
+        - type: object
+          properties:
+            period: {type: string, enum: [30d, 90d, 12m, custom], default: custom}
     Pagination:
       type: object
       required: [page, pageSize, totalItems, totalPages]
@@ -341,14 +857,33 @@ components:
         discountCents: {$ref: '#/components/schemas/MoneyCents'}
         customerName: {type: string}
         itemCount: {type: integer, minimum: 0}
+    PurchaseDetailItem:
+      type: object
+      required: [name, quantity, unitPriceCents, subtotalCents]
+      properties:
+        name: {type: string}
+        quantity: {type: integer, minimum: 1}
+        unitPriceCents: {$ref: '#/components/schemas/MoneyCents'}
+        subtotalCents: {$ref: '#/components/schemas/MoneyCents'}
+    PurchaseDetail:
+      allOf:
+        - $ref: '#/components/schemas/PurchaseRow'
+        - type: object
+          required: [notes, items]
+          properties:
+            notes: {type: [string, 'null']}
+            items:
+              type: array
+              items: {$ref: '#/components/schemas/PurchaseDetailItem'}
     PurchasePage:
       type: object
-      required: [items, pagination]
+      required: [items, pagination, snapshotMaxId]
       properties:
         items:
           type: array
           items: {$ref: '#/components/schemas/PurchaseRow'}
         pagination: {$ref: '#/components/schemas/Pagination'}
+        snapshotMaxId: {type: [integer, 'null'], minimum: 1}
     PurchaseSummary:
       type: object
       required: [purchaseCount, totalCents, averageCents, discountTotalCents, discountAverageCents, productTotalCents, productAverageCents]
@@ -371,9 +906,25 @@ components:
         averageCents: {$ref: '#/components/schemas/AverageCents'}
     BreakdownPage:
       type: object
-      required: [items, pagination]
+      required: [items, pagination, snapshotMaxId]
       properties:
         items:
           type: array
           items: {$ref: '#/components/schemas/BreakdownRow'}
         pagination: {$ref: '#/components/schemas/Pagination'}
+        snapshotMaxId: {type: [integer, 'null'], minimum: 1}
+    TrendPoint:
+      type: object
+      required: [dateFrom, dateTo, grossCents, discountCents]
+      properties:
+        dateFrom: {type: string, format: date}
+        dateTo: {type: string, format: date}
+        grossCents: {$ref: '#/components/schemas/MoneyCents'}
+        discountCents: {$ref: '#/components/schemas/MoneyCents'}
+    TrendResult:
+      type: object
+      required: [points]
+      properties:
+        points:
+          type: array
+          items: {$ref: '#/components/schemas/TrendPoint'}

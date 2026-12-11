@@ -1,10 +1,25 @@
 parameters:
     env(DASHBOARD_DEMO_USERS): '{}'
+    env(DASHBOARD_USER): ''
+    env(DASHBOARD_PASSWORD): ''
+    env(DASHBOARD_PASSWORD_HASH): ''
+    env(DASHBOARD_READER_PASSWORD): ''
+    env(DASHBOARD_LOCAL_PASSWORD_RESET_ENABLED): '0'
+    env(APP_TIMEZONE): 'America/Porto_Velho'
+    env(CPF_LOOKUP_PREVIOUS_KEYS): ''
+    env(QUEUE_ENCRYPTION_PREVIOUS_KEYS): ''
+    env(QUEUE_STATUS_CACHE_TTL): '5'
+    app.timezone: '%env(APP_TIMEZONE)%'
 
 services:
     _defaults:
         autowire: true
         autoconfigure: true
+
+    Symfony\Component\HttpFoundation\Session\Storage\Handler\PdoSessionHandler:
+        arguments:
+            - '%env(DATABASE_URL)%'
+            - { db_table: 'sessions', lock_mode: 1 }
 
     App\Observability\CorrelationContext: ~
 
@@ -18,16 +33,22 @@ services:
     App\Controller\:
         resource: '../src/Controller/'
 
+    App\Command\SeedUsersCommand:
+        arguments:
+            $operator: '%env(DASHBOARD_USER)%'
+            $operatorPassword: '%env(DASHBOARD_PASSWORD)%'
+            $operatorPasswordHash: '%env(DASHBOARD_PASSWORD_HASH)%'
+            $readerPassword: '%env(DASHBOARD_READER_PASSWORD)%'
+            $legacyUsers: '%env(DASHBOARD_DEMO_USERS)%'
+            $allowPasswordUpdate: '%env(bool:DASHBOARD_LOCAL_PASSWORD_RESET_ENABLED)%'
+
     App\Http\ApiEvents:
         arguments:
             $dashboardOrigin: '%env(DASHBOARD_ORIGIN)%'
 
     App\Http\ApiSecurityFailure: ~
 
-    arctron.dashboard_demo_user_provider:
-        class: Symfony\Component\Security\Core\User\InMemoryUserProvider
-        arguments:
-            $users: '%env(json:DASHBOARD_DEMO_USERS)%'
+    App\Security\DashboardUserProvider: ~
 
     App\Security\BearerWriteAuthenticator:
         arguments:
@@ -40,24 +61,38 @@ services:
             $limiter: '@limiter.woocommerce_webhook_api'
 
     App\Purchases\Application\RegisterPurchase: ~
+    App\Purchases\Application\CancelPurchase: ~
     App\Purchases\Application\PurchaseWriter: '@App\Purchases\Infrastructure\DbalPurchaseWriter'
+    App\Purchases\Application\PurchaseQueries: '@App\Purchases\Infrastructure\DbalPurchaseQueries'
+    App\Purchases\Application\AuditLogger: '@App\Purchases\Infrastructure\DbalAuditLogger'
     App\Purchases\Infrastructure\DbalPurchaseWriter: ~
-    App\Purchases\Infrastructure\DbalPurchaseQueries: ~
+    App\Purchases\Infrastructure\DbalAuditLogger: ~
+    App\Purchases\Infrastructure\DbalPurchaseQueries:
+        arguments:
+            $timezone: '%app.timezone%'
     App\Purchases\Infrastructure\CpfLookup:
         arguments:
             $key: '%env(CPF_LOOKUP_KEY)%'
+            $previousKeys: '%env(CPF_LOOKUP_PREVIOUS_KEYS)%'
 
-    App\Integration\WooCommerce\WooCommerceActivity: ~
-    App\Integration\WooCommerce\WooCommerceOrderMapper: ~
-    App\Integration\WooCommerce\WooCommercePurchaseHandler: ~
-    App\Integration\WooCommerce\WooCommercePurchaseCipher:
+    App\Integration\IntegrationActivity: ~
+    App\Integration\QueuedPurchaseHandler: ~
+    App\Integration\PurchaseCipher:
         arguments:
-            $appSecret: '%env(APP_SECRET)%'
+            $encryptionKey: '%env(QUEUE_ENCRYPTION_KEY)%'
+            $previousKeys: '%env(QUEUE_ENCRYPTION_PREVIOUS_KEYS)%'
+            $legacyAppSecret: '%env(APP_SECRET)%'
+    App\Integration\WooCommerce\WooCommerceOrderMapper: ~
+
+    App\Controller\PurchaseReadController:
+        arguments:
+            $timezone: '%app.timezone%'
 
     App\Controller\DashboardQueueController:
         arguments:
             $purchases: '@messenger.transport.purchase_events'
             $failures: '@messenger.transport.failed_purchase_events'
+            $cacheTtlSeconds: '%env(int:QUEUE_STATUS_CACHE_TTL)%'
 
 when@test:
     services:
