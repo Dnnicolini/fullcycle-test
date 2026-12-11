@@ -1,0 +1,109 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  backend:
+    name: Backend (Symfony + PostgreSQL)
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_DB: arctron_test
+          POSTGRES_USER: arctron_test
+          POSTGRES_PASSWORD: arctron_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U arctron_test -d arctron_test"
+          --health-interval=3s
+          --health-timeout=3s
+          --health-retries=20
+
+    env:
+      APP_ENV: test
+      APP_DEBUG: '0'
+      APP_SECRET: arctron-isolated-ci-secret-32-bytes-ok
+      APP_TIMEZONE: America/Porto_Velho
+      DATABASE_URL: postgresql://arctron_test:arctron_test@127.0.0.1:5432/arctron_test?serverVersion=16&charset=utf8
+      DASHBOARD_ORIGIN: http://127.0.0.1:3100
+      PURCHASE_WRITE_TOKEN: token-sintetico-de-escrita-para-testes
+      CPF_LOOKUP_KEY: chave-sintetica-de-busca-para-phpunit
+      QUEUE_ENCRYPTION_KEY: chave-sintetica-de-fila-para-phpunit-32b
+      QUEUE_STATUS_CACHE_TTL: '0'
+      WOOCOMMERCE_WEBHOOK_SECRET: segredo-sintetico-do-woo-para-phpunit
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: shivammathur/setup-php@v2
+        with:
+          php-version: '8.4'
+          extensions: mbstring, pdo_pgsql, sodium, amqp
+          coverage: none
+
+      - name: Instalar dependências PHP
+        working-directory: backend
+        run: composer install --no-interaction --prefer-dist --no-progress
+
+      - name: Validar YAML e Container Symfony
+        working-directory: backend
+        run: |
+          php bin/console lint:yaml config
+          php bin/console lint:container
+
+      - name: Aplicar migrations no PostgreSQL de teste
+        working-directory: backend
+        run: php bin/console doctrine:migrations:migrate --no-interaction --allow-no-migration
+
+      - name: Análise estática (PHPStan nível 8)
+        working-directory: backend
+        run: vendor/bin/phpstan analyse --no-progress
+
+      - name: Suíte de testes (PHPUnit)
+        working-directory: backend
+        run: vendor/bin/phpunit
+
+  frontend:
+    name: Frontend (Next.js + Playwright)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Instalar dependências Node
+        run: npm ci
+
+      - name: Verificar sincronismo do contrato OpenAPI
+        run: npm run api:check
+
+      - name: Lint e checagem de tipos
+        run: |
+          npm run lint
+          npm run typecheck
+
+      - name: Build de produção (standalone)
+        run: npm run build
+
+      - name: Instalar Chromium do Playwright
+        run: npx playwright install --with-deps chromium
+
+      - name: Testes E2E (Playwright)
+        run: npm test

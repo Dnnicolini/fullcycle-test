@@ -61,6 +61,20 @@ RUN COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_CACHE_DIR=/tmp/arctron-composer \
     composer install --no-dev --no-interaction --prefer-dist --no-progress --no-scripts --optimize-autoloader \
     && rm -rf /tmp/arctron-composer
 
+FROM runtime-base AS test
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends git unzip \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=composer /usr/bin/composer /usr/local/bin/composer
+WORKDIR /var/www/arctron
+COPY . .
+RUN COMPOSER_ALLOW_SUPERUSER=1 COMPOSER_CACHE_DIR=/tmp/arctron-composer \
+    composer install --no-interaction --prefer-dist --no-progress --no-scripts --optimize-autoloader \
+    && rm -rf /tmp/arctron-composer \
+    && mkdir -p var/cache var/log \
+    && chown -R www-data:www-data var
+
 FROM runtime-base AS runtime
 
 WORKDIR /var/www/arctron
