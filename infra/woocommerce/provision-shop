@@ -9,7 +9,7 @@ case "${1:-}" in
 esac
 
 wp_cli() {
-    wp --allow-root --url=http://127.0.0.1:8181 "$@"
+    php -d memory_limit=256M /usr/local/bin/wp --allow-root --url=http://127.0.0.1:8181 "$@"
 }
 
 if ! wp_cli core is-installed; then
@@ -38,10 +38,11 @@ if ! wp_cli language plugin is-installed woocommerce pt_BR; then
     wp_cli language plugin install woocommerce pt_BR || printf 'Não foi possível instalar a tradução do WooCommerce.\n' >&2
 fi
 
-if ! wp_cli theme is-active arctron-store; then
-    wp_cli theme activate arctron-store
+if ! wp_cli --skip-plugins theme is-active arctron-store; then
+    wp_cli --skip-plugins theme activate arctron-store
 fi
 
 mkdir -p wp-content/uploads
 chown -R www-data:www-data wp-content/uploads
-runuser -u www-data -- wp --url=http://127.0.0.1:8181 eval-file /opt/arctron/provision.php "$mode" --use-include
+runuser -u www-data -- php -d memory_limit=256M /usr/local/bin/wp --url=http://127.0.0.1:8181 \
+    eval-file /opt/arctron/provision.php "$mode" --use-include

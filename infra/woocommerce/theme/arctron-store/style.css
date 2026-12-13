@@ -414,6 +414,100 @@ button, input, select, textarea { font-family: inherit; }
 .store-main .wc-block-components-text-input input,
 .woocommerce form .form-row input.input-text { border-color: #766b60; }
 
+.store-main .arctron-cancellation {
+    display: grid;
+    gap: 12px;
+    width: 100%;
+    max-width: 640px;
+    margin-block: 24px;
+    scroll-margin-block-start: 16px;
+    color: var(--ink);
+}
+
+.arctron-cancellation-panel {
+    padding: clamp(14px, 3vw, 22px);
+    border: 1px solid var(--line);
+    border-radius: 7px;
+    background: var(--on-ink);
+}
+
+.arctron-cancellation-panel h2 {
+    margin: 0;
+    font-size: clamp(1.3rem, 4vw, 1.7rem);
+    line-height: 1.2;
+    letter-spacing: -.025em;
+}
+
+.arctron-cancellation-panel p {
+    margin: 8px 0 0;
+    color: var(--muted);
+}
+
+.arctron-cancellation-panel form {
+    display: grid;
+    gap: 12px;
+    margin-top: 14px;
+}
+
+.arctron-cancellation-field {
+    display: grid;
+    gap: 5px;
+    min-width: 0;
+}
+
+.arctron-cancellation-field label { font-size: .95rem; font-weight: 650; }
+.arctron-cancellation-field :is(input, textarea) {
+    box-sizing: border-box;
+    width: 100%;
+    min-height: 44px;
+    padding: 8px 11px;
+    border: 1px solid var(--line);
+    border-radius: 5px;
+    background: #fff;
+    color: var(--ink);
+    font: inherit;
+    font-size: max(16px, 1em);
+}
+
+.arctron-cancellation-field textarea { resize: vertical; }
+.store-main .arctron-cancellation form .button {
+    justify-self: start;
+    min-height: 44px;
+    padding: 9px 15px;
+    background: var(--accent);
+    color: #fff;
+    font: inherit;
+    font-weight: 700;
+}
+
+.store-main .arctron-cancellation form .button:hover { background: var(--accent-hover); }
+.arctron-cancellation-panel .arctron-cancellation-status,
+.arctron-cancellation-panel .arctron-cancellation-notice {
+    padding: 8px 11px;
+    border-inline-start: 3px solid currentColor;
+    background: var(--paper);
+    font-weight: 600;
+}
+
+.arctron-cancellation-status[data-status="open"] { color: #79430d; }
+.arctron-cancellation-status[data-status="approved"] { color: #23583c; }
+.arctron-cancellation-status[data-status="rejected"],
+.arctron-cancellation-panel .arctron-cancellation-notice { color: #963e22; }
+
+.arctron-cancellation-request summary {
+    min-height: 44px;
+    padding-block: 10px;
+    font-size: 1.1rem;
+    font-weight: 750;
+    cursor: pointer;
+}
+
+.arctron-cancellation-request { padding-block: 2px; }
+.arctron-cancellation-request[open] { padding-bottom: clamp(14px, 3vw, 22px); }
+.arctron-cancellation-request[open] summary { border-bottom: 1px solid var(--line); }
+.arctron-cancellation-links { display: flex; flex-wrap: wrap; gap: 0 16px; }
+.arctron-cancellation-links a { display: inline-flex; align-items: center; min-height: 44px; color: var(--ink); font-weight: 650; }
+
 @media (max-width: 750px) {
     .store-wrap { width: calc(100% - 32px); }
     .store-header-inner {
@@ -443,6 +537,7 @@ button, input, select, textarea { font-family: inherit; }
 }
 
 @media (max-width: 520px) {
+    .store-main .arctron-cancellation form .button { justify-self: stretch; }
     .woocommerce .store-main ul.products { gap: 10px; }
     .woocommerce .store-main ul.products li.product a img { height: clamp(110px, 33vw, 165px); }
     .woocommerce .store-main ul.products li.product .woocommerce-loop-product__title { padding-inline: 10px; font-size: 1rem; }

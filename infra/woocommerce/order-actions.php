@@ -12,12 +12,28 @@ if (!defined('ABSPATH')) {
     exit;
 }
 
+enum OrderTicketAction: string
+{
+    case Cancel = 'cancel';
+    case Refund = 'refund';
+}
+
+enum OrderTicketOutcome
+{
+    case Applied;
+    case Unavailable;
+    case MissingOrder;
+    case NotCancellable;
+    case NotRefundable;
+    case ExistingRefund;
+    case RefundGateway;
+    case RefundAmount;
+}
+
 final class LocalOrderActions
 {
     private const LOCAL_HOME = 'http://127.0.0.1:8181';
     private const KEY_PURPOSE = 'arctron:woo-order-action:v1';
-    private const CANCELLATION_MARKER = '_arctron_cancellation_ticket';
-    private const REFUNDABLE_STATUSES = ['processing', 'completed'];
 
     public static function register(): void
     {
@@ -76,112 +92,29 @@ final class LocalOrderActions
         $orderId = $payload['orderId'] ?? null;
         $ticketId = $payload['ticketId'] ?? null;
         $type = $payload['type'] ?? null;
-        if (!is_int($orderId) || $orderId < 1 || !is_int($ticketId) || $ticketId < 1
-            || !in_array($type, ['cancel', 'refund'], true)
-        ) {
+        $action = is_string($type) ? OrderTicketAction::tryFrom($type) : null;
+        if (!is_int($orderId) || $orderId < 1 || !is_int($ticketId) || $ticketId < 1 || $action === null) {
             return self::invalidPayload();
         }
 
         global $wpdb;
-        $lock = 'arctron-order-action-'.$orderId;
-        if ((string) $wpdb->get_var($wpdb->prepare('SELECT GET_LOCK(%s, 1)', $lock)) !== '1') {
-            return self::unavailable();
-        }
+        $tickets = new WooCommerceOrderTickets($wpdb);
 
-        try {
-            $order = wc_get_order($orderId);
-            if (!$order instanceof \WC_Order) {
-                return $wpdb->last_error === '' ? self::conflict('arctron_order_missing') : self::unavailable();
-            }
-
-            $result = $type === 'cancel' ? self::cancel($order, $ticketId) : self::refund($order, $ticketId);
-
-            return $result === true ? new \WP_REST_Response(['applied' => true]) : $result;
-        } catch (\Throwable) {
-            return self::unavailable();
-        } finally {
-            $wpdb->get_var($wpdb->prepare('SELECT RELEASE_LOCK(%s)', $lock));
-        }
+        return self::response($tickets->apply($action, $orderId, $ticketId));
     }
 
-    private static function cancel(\WC_Order $order, int $ticketId): true|\WP_Error
+    private static function response(OrderTicketOutcome $outcome): \WP_REST_Response|\WP_Error
     {
-        $marker = (string) $order->get_meta(self::CANCELLATION_MARKER, true, 'edit');
-        $sameTicket = $marker === (string) $ticketId;
-        if ($order->has_status('cancelled') && $sameTicket) {
-            return true;
-        }
-        if (!in_array($order->get_status(), ['pending', 'on-hold', 'processing'], true)) {
-            return $sameTicket ? self::unavailable() : self::conflict('arctron_order_not_cancellable');
-        }
-        if ($marker !== '' && !$sameTicket) {
-            return self::conflict('arctron_order_not_cancellable');
-        }
-
-        $order->update_meta_data(self::CANCELLATION_MARKER, (string) $ticketId);
-        $updated = $order->update_status('cancelled', sprintf('Cancelamento aplicado pelo ticket Arctron #%d.', $ticketId));
-
-        return $updated ? true : self::unavailable();
-    }
-
-    private static function refund(\WC_Order $order, int $ticketId): true|\WP_Error
-    {
-        // WooCommerce saves this reason with the refund, before updating the parent order status.
-        $reason = sprintf('Ticket Arctron #%d: reembolso de demonstração sem transferência financeira.', $ticketId);
-        $decimals = wc_get_price_decimals();
-        $amount = wc_format_decimal($order->get_total(), $decimals);
-        $refunds = $order->get_refunds();
-        foreach ($refunds as $refund) {
-            if ($refund->get_reason('edit') === $reason) {
-                $sameRefund = !$refund->get_refunded_payment('edit')
-                    && wc_format_decimal($refund->get_amount('edit'), $decimals) === $amount;
-
-                return $sameRefund ? self::confirmRefundStatus($order) : self::unavailable();
-            }
-        }
-
-        if ($refunds !== []) {
-            return self::conflict('arctron_existing_refund');
-        }
-        if (!in_array($order->get_status(), self::REFUNDABLE_STATUSES, true)) {
-            return self::conflict('arctron_order_not_refundable');
-        }
-        if ($order->get_payment_method() !== 'cod') {
-            return self::conflict('arctron_refund_gateway');
-        }
-        if ((float) $amount <= 0) {
-            return self::conflict('arctron_refund_amount');
-        }
-
-        $refund = wc_create_refund([
-            'order_id' => $order->get_id(),
-            'amount' => $amount,
-            'reason' => $reason,
-            'refund_payment' => false,
-            'restock_items' => false,
-        ]);
-        if (!$refund instanceof \WC_Order_Refund) {
-            return self::unavailable();
-        }
-
-        $updatedOrder = wc_get_order($order->get_id());
-
-        return $updatedOrder instanceof \WC_Order ? self::confirmRefundStatus($updatedOrder) : self::unavailable();
-    }
-
-    private static function confirmRefundStatus(\WC_Order $order): true|\WP_Error
-    {
-        if ((float) $order->get_remaining_refund_amount() !== 0.0) {
-            return self::unavailable();
-        }
-        if ($order->has_status('refunded')) {
-            return true;
-        }
-        if (!in_array($order->get_status(), self::REFUNDABLE_STATUSES, true)) {
-            return self::unavailable();
-        }
-
-        return $order->update_status('refunded') ? true : self::unavailable();
+        return match ($outcome) {
+            OrderTicketOutcome::Applied => new \WP_REST_Response(['applied' => true]),
+            OrderTicketOutcome::Unavailable => self::unavailable(),
+            OrderTicketOutcome::MissingOrder => self::conflict('arctron_order_missing'),
+            OrderTicketOutcome::NotCancellable => self::conflict('arctron_order_not_cancellable'),
+            OrderTicketOutcome::NotRefundable => self::conflict('arctron_order_not_refundable'),
+            OrderTicketOutcome::ExistingRefund => self::conflict('arctron_existing_refund'),
+            OrderTicketOutcome::RefundGateway => self::conflict('arctron_refund_gateway'),
+            OrderTicketOutcome::RefundAmount => self::conflict('arctron_refund_amount'),
+        };
     }
 
     private static function conflict(string $code): \WP_Error
@@ -202,6 +135,120 @@ final class LocalOrderActions
     private static function unavailable(): \WP_Error
     {
         return new \WP_Error('arctron_order_action_unavailable', 'Não foi possível confirmar a operação.', ['status' => 503]);
+    }
+}
+
+final readonly class WooCommerceOrderTickets
+{
+    private const CANCELLATION_MARKER = '_arctron_cancellation_ticket';
+    private const REFUNDABLE_STATUSES = ['processing', 'completed'];
+
+    public function __construct(private \wpdb $database)
+    {
+    }
+
+    public function apply(OrderTicketAction $action, int $orderId, int $ticketId): OrderTicketOutcome
+    {
+        $lock = 'arctron-order-action-'.$orderId;
+        if ((string) $this->database->get_var($this->database->prepare('SELECT GET_LOCK(%s, 1)', $lock)) !== '1') {
+            return OrderTicketOutcome::Unavailable;
+        }
+
+        try {
+            $order = wc_get_order($orderId);
+            if (!$order instanceof \WC_Order) {
+                return $this->database->last_error === '' ? OrderTicketOutcome::MissingOrder : OrderTicketOutcome::Unavailable;
+            }
+
+            return match ($action) {
+                OrderTicketAction::Cancel => self::cancel($order, $ticketId),
+                OrderTicketAction::Refund => self::refund($order, $ticketId),
+            };
+        } catch (\Throwable) {
+            return OrderTicketOutcome::Unavailable;
+        } finally {
+            $this->database->get_var($this->database->prepare('SELECT RELEASE_LOCK(%s)', $lock));
+        }
+    }
+
+    private static function cancel(\WC_Order $order, int $ticketId): OrderTicketOutcome
+    {
+        $marker = (string) $order->get_meta(self::CANCELLATION_MARKER, true, 'edit');
+        $sameTicket = $marker === (string) $ticketId;
+        if ($order->has_status('cancelled') && $sameTicket) {
+            return OrderTicketOutcome::Applied;
+        }
+        if (!in_array($order->get_status(), ['pending', 'on-hold', 'processing'], true)) {
+            return $sameTicket ? OrderTicketOutcome::Unavailable : OrderTicketOutcome::NotCancellable;
+        }
+        if ($marker !== '' && !$sameTicket) {
+            return OrderTicketOutcome::NotCancellable;
+        }
+
+        $order->update_meta_data(self::CANCELLATION_MARKER, (string) $ticketId);
+        $updated = $order->update_status('cancelled', sprintf('Cancelamento aplicado pelo ticket Arctron #%d.', $ticketId));
+
+        return $updated ? OrderTicketOutcome::Applied : OrderTicketOutcome::Unavailable;
+    }
+
+    private static function refund(\WC_Order $order, int $ticketId): OrderTicketOutcome
+    {
+        // WooCommerce saves this reason with the refund, before updating the parent order status.
+        $reason = sprintf('Ticket Arctron #%d: reembolso de demonstração sem transferência financeira.', $ticketId);
+        $decimals = wc_get_price_decimals();
+        $amount = wc_format_decimal($order->get_total(), $decimals);
+        $refunds = $order->get_refunds();
+        foreach ($refunds as $refund) {
+            if ($refund->get_reason('edit') === $reason) {
+                $sameRefund = !$refund->get_refunded_payment('edit')
+                    && wc_format_decimal($refund->get_amount('edit'), $decimals) === $amount;
+
+                return $sameRefund ? self::confirmRefundStatus($order) : OrderTicketOutcome::Unavailable;
+            }
+        }
+
+        if ($refunds !== []) {
+            return OrderTicketOutcome::ExistingRefund;
+        }
+        if (!in_array($order->get_status(), self::REFUNDABLE_STATUSES, true)) {
+            return OrderTicketOutcome::NotRefundable;
+        }
+        if ($order->get_payment_method() !== 'cod') {
+            return OrderTicketOutcome::RefundGateway;
+        }
+        if ((float) $amount <= 0) {
+            return OrderTicketOutcome::RefundAmount;
+        }
+
+        $refund = wc_create_refund([
+            'order_id' => $order->get_id(),
+            'amount' => $amount,
+            'reason' => $reason,
+            'refund_payment' => false,
+            'restock_items' => false,
+        ]);
+        if (!$refund instanceof \WC_Order_Refund) {
+            return OrderTicketOutcome::Unavailable;
+        }
+
+        $updatedOrder = wc_get_order($order->get_id());
+
+        return $updatedOrder instanceof \WC_Order ? self::confirmRefundStatus($updatedOrder) : OrderTicketOutcome::Unavailable;
+    }
+
+    private static function confirmRefundStatus(\WC_Order $order): OrderTicketOutcome
+    {
+        if ((float) $order->get_remaining_refund_amount() !== 0.0) {
+            return OrderTicketOutcome::Unavailable;
+        }
+        if ($order->has_status('refunded')) {
+            return OrderTicketOutcome::Applied;
+        }
+        if (!in_array($order->get_status(), self::REFUNDABLE_STATUSES, true)) {
+            return OrderTicketOutcome::Unavailable;
+        }
+
+        return $order->update_status('refunded') ? OrderTicketOutcome::Applied : OrderTicketOutcome::Unavailable;
     }
 }
 

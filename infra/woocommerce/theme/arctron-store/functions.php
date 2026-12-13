@@ -20,8 +20,20 @@ add_action('after_setup_theme', static function (): void {
 });
 
 add_action('wp_enqueue_scripts', static function (): void {
-    wp_enqueue_style('arctron-store', get_stylesheet_uri(), [], wp_get_theme()->get('Version'));
+    $modified = filemtime(get_stylesheet_directory().'/style.css');
+    wp_enqueue_style('arctron-store', get_stylesheet_uri(), [], $modified === false ? wp_get_theme()->get('Version') : (string) $modified);
 }, 30);
+
+add_filter('wp_preload_resources', static function (array $resources): array {
+    $resources[] = [
+        'href' => get_theme_file_uri('assets/commissioner.woff2'),
+        'as' => 'font',
+        'type' => 'font/woff2',
+        'crossorigin' => 'anonymous',
+    ];
+
+    return $resources;
+});
 
 add_action('init', static function (): void {
     remove_action('woocommerce_before_main_content', 'woocommerce_output_content_wrapper');
@@ -145,6 +157,13 @@ add_action('woocommerce_no_products_found', static function (): void {
 
 add_filter('loop_shop_columns', static fn (): int => 3);
 add_filter('single_product_archive_thumbnail_size', static fn (): string => 'large');
+add_filter('wp_calculate_image_sizes', static function (string $sizes): string {
+    if (!doing_action('woocommerce_before_shop_loop_item_title')) {
+        return $sizes;
+    }
+
+    return '(max-width: 520px) calc((100vw - 42px) / 2), (max-width: 750px) calc((100vw - 48px) / 2), (max-width: 1332px) calc((100vw - 80px) / 3), 418px';
+});
 add_filter('render_block_woocommerce/empty-cart-block', static function (string $content): string {
     // WooCommerce pode ter gravado esse título em inglês ao criar a página do carrinho.
     return str_replace('>Your cart is empty<', '>Seu carrinho está vazio<', $content);

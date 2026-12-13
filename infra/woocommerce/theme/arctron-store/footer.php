@@ -12,7 +12,7 @@ defined('ABSPATH') || exit;
                 <a href="<?php echo esc_url(wc_get_page_permalink('shop').'#produtos'); ?>">Catálogo</a>
                 <a href="<?php echo esc_url(wc_get_page_permalink('shop').'#guia-de-compra'); ?>">Guia de compra</a>
                 <a href="<?php echo esc_url(wc_get_page_permalink('myaccount')); ?>">Minha conta</a>
-                <a href="<?php echo esc_url(wc_get_cart_url()); ?>">Carrinho</a>
+                <a href="<?php echo esc_url(wc_get_account_endpoint_url('orders')); ?>">Meus pedidos</a>
             </nav>
         <?php endif; ?>
         <span>Loja de demonstração</span>
