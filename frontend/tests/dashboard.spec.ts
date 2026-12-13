@@ -3,12 +3,14 @@ import { readFile } from "node:fs/promises";
 import type {
   BreakdownRequest,
   BreakdownResult,
-  DashboardOrder,
+  DashboardOrderDetail,
   IntegrationStatus,
+  OperationsSearchResult,
   OrderTicket,
   PurchaseDetail,
   PurchaseQueueStatus,
   PurchaseSummary,
+  ReportRequest,
   SearchRequest,
   SearchResult,
   TrendResult,
@@ -65,10 +67,19 @@ function results(items: SearchResult["items"], page = 1, totalPages = 1, snapsho
   };
 }
 
+function operationResults(items: SearchResult["items"], page = 1, totalPages = 1): OperationsSearchResult {
+  return {
+    ...results(items, page, totalPages),
+    items: items.map((item) => ({
+      ...item, status: "confirmed", origin: item.reference.startsWith("woo:") ? "woocommerce" : "api", ticketState: null,
+    })),
+  };
+}
+
 async function mockDashboard(page: Page, authenticated = () => true) {
   async function respond(
     route: Route,
-    json: PurchaseSummary | BreakdownResult | SearchResult | TrendResult | PurchaseDetail | PurchaseQueueStatus | IntegrationStatus,
+    json: PurchaseSummary | BreakdownResult | SearchResult | OperationsSearchResult | TrendResult | PurchaseDetail | PurchaseQueueStatus | IntegrationStatus,
   ) {
     await (authenticated()
       ? route.fulfill({ json })
@@ -90,6 +101,7 @@ async function mockDashboard(page: Page, authenticated = () => true) {
     return respond(route, emptyIntegrations);
   });
   await page.route("**/api/purchases/search", (route) => respond(route, results([purchase])));
+  await page.route("**/api/purchases/operations", (route) => respond(route, operationResults([purchase])));
   await page.route("**/api/purchases/summary", (route) => respond(route, summary));
   await page.route("**/api/purchases/trend", (route) => respond(route, defaultTrend));
   await page.route(/\/api\/purchases\/[1-9][0-9]*$/, (route) => respond(route, purchaseDetail));
@@ -110,23 +122,28 @@ test("localiza o pedido e retoma o reembolso no mesmo ticket após indisponibili
   let ticket: OrderTicket | null = null;
   let attempts = 0;
   let canManage = true;
-  const order = {
-    id: purchase.id, reference, purchasedAt: purchase.purchasedAt,
-    totalCents: purchase.totalCents, customerName: purchase.customerName,
-  };
+  let detailRequests = 0;
 
-  await page.route(/\/api\/dashboard\/orders(?:\?|$)/, (route) => {
-    const filtered = new URL(route.request().url()).searchParams.get("reference");
-    const status = ticket?.status === "approved" ? "cancelled" : "confirmed";
-    const items = filtered && filtered !== reference ? [] : [{ ...order, status, tickets: ticket ? [ticket] : [] } satisfies DashboardOrder];
-    return route.fulfill({ json: { items, nextBeforeId: null, canManage } });
+  await page.route((url) => url.pathname === "/api/dashboard/orders", () => {
+    throw new Error("O modal deve consultar os detalhes e tickets na mesma requisição.");
   });
-  await page.route(`**/api/dashboard/orders/${order.id}`, (route) => route.fulfill({ json: purchaseDetail }));
-  await page.route(`**/api/dashboard/orders/${order.id}/tickets`, (route) => {
+  await page.route((url) => url.pathname === `/api/dashboard/orders/${purchase.id}`, (route) => {
+    ++detailRequests;
+    expect(new URL(route.request().url()).searchParams.get("includeTickets")).toBe("true");
+    return route.fulfill({ json: {
+      ...purchaseDetail,
+      management: {
+        status: ticket?.status === "approved" ? "cancelled" : "confirmed",
+        tickets: ticket ? [ticket] : [],
+        canManage,
+      },
+    } satisfies DashboardOrderDetail });
+  });
+  await page.route(`**/api/dashboard/orders/${purchase.id}/tickets`, (route) => {
     expect(route.request().postDataJSON()).toEqual({ type: "refund", reason: "Solicitação do cliente" });
     ticket = {
       id: 8, type: "refund", status: "open", reason: "Solicitação do cliente",
-      createdAt: order.purchasedAt, createdBy: "operador", approvalPending: false,
+      createdAt: purchase.purchasedAt, createdBy: "operador", approvalPending: false,
       resolvedAt: null, resolvedBy: null, decisionNote: null,
     };
     return route.fulfill({ status: 201, json: ticket });
@@ -138,22 +155,24 @@ test("localiza o pedido e retoma o reembolso no mesmo ticket após indisponibili
       ticket = { ...ticket, approvalPending: true };
       return route.fulfill({ status: 503, json: { message: "WooCommerce indisponível." } });
     }
-    ticket = { ...ticket, approvalPending: false, status: "approved", resolvedAt: order.purchasedAt, resolvedBy: "operador" };
+    ticket = { ...ticket, approvalPending: false, status: "approved", resolvedAt: purchase.purchasedAt, resolvedBy: "operador" };
     return route.fulfill({ json: ticket });
   });
 
   await page.goto("/pedidos");
   await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeVisible();
-  await page.getByLabel("Referência do pedido").fill("12");
-  const search = page.waitForRequest((request) => new URL(request.url()).searchParams.get("reference") === reference);
-  await page.getByRole("button", { name: "Buscar", exact: true }).click();
+  await page.getByLabel("Referência", { exact: true }).fill(reference);
+  const search = page.waitForRequest((request) => request.url().endsWith("/api/purchases/operations")
+    && request.postDataJSON().reference === reference);
+  await page.getByRole("button", { name: "Aplicar filtros" }).click();
   await search;
-  const view = page.getByRole("button", { name: `Ver detalhes do pedido ${reference}` });
+  const view = page.getByRole("button", { name: `Ver detalhes de ${reference}` });
   await view.focus();
   await page.keyboard.press("Enter");
   const modal = page.getByRole("dialog", { name: `Pedido ${reference}` });
   await expect(modal.getByRole("heading", { name: `Pedido ${reference}` })).toBeFocused();
   await expect(modal.getByRole("rowheader", { name: "Cabo USB-C" })).toBeVisible();
+  expect(detailRequests).toBe(1);
   await expect(modal.getByText("Produto enviado para o cliente por SEDEX")).toBeVisible();
   await modal.getByRole("button", { name: "Solicitar reembolso" }).click();
   const reason = modal.getByRole("textbox", { name: "Motivo", exact: true });
@@ -172,7 +191,7 @@ test("localiza o pedido e retoma o reembolso no mesmo ticket após indisponibili
   await expect(view).toBeFocused();
 
   canManage = false;
-  const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/dashboard/orders");
+  const refreshed = page.waitForResponse((response) => new URL(response.url()).pathname === "/api/purchases/operations");
   await page.getByRole("button", { name: "Atualizar" }).click();
   await refreshed;
   await page.setViewportSize({ width: 320, height: 840 });
@@ -191,11 +210,11 @@ test("recupera o detalhe de um pedido e abre um ticket de cancelamento no modal"
   await mockDashboard(page);
   let detailAvailable = false;
   let ticket: OrderTicket | null = null;
-  await page.route("**/api/dashboard/orders", (route) => route.fulfill({ json: {
-    items: [{ ...purchase, status: "confirmed", tickets: ticket ? [ticket] : [] }], nextBeforeId: null, canManage: true,
-  } }));
-  await page.route(`**/api/dashboard/orders/${purchase.id}`, (route) => detailAvailable
-    ? route.fulfill({ json: purchaseDetail })
+  await page.route((url) => url.pathname === `/api/dashboard/orders/${purchase.id}`, (route) => detailAvailable
+    ? route.fulfill({ json: {
+      ...purchaseDetail,
+      management: { status: "confirmed", tickets: ticket ? [ticket] : [], canManage: true },
+    } satisfies DashboardOrderDetail })
     : route.fulfill({ json: { message: "Itens temporariamente indisponíveis." }, status: 503 }));
   await page.route(`**/api/dashboard/orders/${purchase.id}/tickets`, (route) => {
     expect(route.request().postDataJSON()).toEqual({ type: "cancel", reason: "Pedido em duplicidade" });
@@ -206,9 +225,10 @@ test("recupera o detalhe de um pedido e abre um ticket de cancelamento no modal"
     return route.fulfill({ json: ticket, status: 201 });
   });
   await page.goto("/pedidos");
-  await page.getByRole("button", { name: `Ver detalhes do pedido ${reference}` }).click();
+  await page.getByRole("button", { name: `Ver detalhes de ${reference}` }).click();
   const modal = page.getByRole("dialog", { name: `Pedido ${reference}` });
   await expect(modal.getByText("Itens temporariamente indisponíveis.")).toBeVisible();
+  await expect(modal.getByRole("button", { name: "Solicitar cancelamento" })).toHaveCount(0);
   detailAvailable = true;
   await modal.getByRole("button", { name: "Tentar novamente" }).click();
   await expect(modal.getByRole("rowheader", { name: "Cabo USB-C" })).toBeVisible();
@@ -217,7 +237,37 @@ test("recupera o detalhe de um pedido e abre um ticket de cancelamento no modal"
   await modal.getByRole("textbox", { name: "Motivo", exact: true }).fill("Pedido em duplicidade");
   await modal.getByRole("button", { name: "Abrir ticket" }).click();
   await expect(modal.getByText("#9 · Cancelamento")).toBeVisible();
-  await expect(modal.getByText("Registrado", { exact: true })).toBeVisible();
+  await expect(modal.getByText("Cancelamento em análise", { exact: true })).toBeVisible();
+});
+
+test("oferece retomar aprovação quando o pedido muda durante a rejeição", async ({ page }) => {
+  await mockDashboard(page);
+  const ticket: OrderTicket = {
+    id: 8, type: "refund", status: "open", reason: "Solicitação do cliente", approvalPending: false,
+    createdAt: purchase.purchasedAt, createdBy: "operador", resolvedAt: null, resolvedBy: null, decisionNote: null,
+  };
+  await page.route((url) => url.pathname === `/api/dashboard/orders/${purchase.id}`, (route) => route.fulfill({ json: {
+    ...purchaseDetail,
+    management: { status: "confirmed", tickets: [ticket], canManage: true },
+  } satisfies DashboardOrderDetail }));
+  await page.route("**/api/dashboard/order-tickets/8/decide", (route) => {
+    expect(route.request().postDataJSON()).toEqual({ decision: "reject", note: "Devolução fora do prazo" });
+    ticket.approvalPending = true;
+    return route.fulfill({ status: 409, json: { message: "A aprovação já foi iniciada." } });
+  });
+
+  await page.goto("/pedidos");
+  await page.getByRole("button", { name: `Ver detalhes de ${reference}` }).click();
+  const modal = page.getByRole("dialog", { name: `Pedido ${reference}` });
+  await modal.getByRole("button", { name: "Rejeitar", exact: true }).click();
+  await modal.getByRole("textbox", { name: "Motivo da rejeição" }).fill("Devolução fora do prazo");
+  await modal.getByRole("button", { name: "Confirmar rejeição" }).click();
+
+  await expect(modal.getByRole("alert")).toContainText("A aprovação já foi iniciada.");
+  await expect(modal.getByRole("button", { name: "Retomar aprovação" })).toBeEnabled();
+  await expect(modal.getByRole("button", { name: "Confirmar rejeição" })).toHaveCount(0);
+  await modal.getByRole("button", { name: "Retomar aprovação" }).click();
+  await expect(modal.getByRole("textbox", { name: "Observação da aprovação (opcional)" })).toHaveValue("");
 });
 
 test("pede login quando a sessão expira e permite sair do painel", async ({ page }) => {
@@ -237,7 +287,12 @@ test("pede login quando a sessão expira e permite sair do painel", async ({ pag
   await page.goto("/relatorios");
   await expect(page.getByRole("heading", { name: "Entrar no painel" })).toBeVisible();
   await page.getByLabel("Usuário").fill("operador");
-  await page.getByLabel("Senha").fill("senha-ficticia");
+  await page.getByLabel("Senha", { exact: true }).fill("senha-ficticia");
+  const password = page.locator("#password");
+  await page.getByRole("button", { name: "Mostrar senha" }).click();
+  await expect(password).toHaveAttribute("type", "text");
+  await page.getByRole("button", { name: "Mostrar senha" }).click();
+  await expect(password).toHaveAttribute("type", "password");
   await page.getByRole("button", { name: "Entrar" }).click();
   await expect(page.getByRole("navigation", { name: "Navegação principal" })).toBeVisible();
   await page.getByRole("button", { name: "Sair" }).click();
@@ -247,24 +302,25 @@ test("pede login quando a sessão expira e permite sair do painel", async ({ pag
 test("aplica CPF e valor no corpo e mantém os filtros ao paginar", async ({ page }) => {
   const cpf = "12345678909";
   await mockDashboard(page);
-  await page.route("**/api/purchases/search", (route) => {
+  await page.route("**/api/purchases/operations", (route) => {
     const request: SearchRequest = route.request().postDataJSON();
     if (request.pageSize !== 10) return route.fallback();
     return route.fulfill({
-      json: request.page === 2 ? results([secondPurchase], 2, 2) : results([purchase], 1, 2),
+      json: request.page === 2 ? operationResults([secondPurchase], 2, 2) : operationResults([purchase], 1, 2),
     });
   });
 
-  await page.goto("/transacoes");
+  await page.goto("/pedidos");
   await expect(page.getByRole("rowheader", { name: reference })).toBeVisible();
 
   await page.getByRole("button", { name: "Próxima página" }).click();
   await expect(page.getByRole("rowheader", { name: "woo:11" })).toBeVisible();
 
+  await page.getByRole("button", { name: "Mais filtros" }).click();
   await page.getByLabel("CPF do cliente").fill(cpf);
   await page.getByLabel("Valor mínimo").fill("1.234,56");
   const firstPage = page.waitForRequest(
-    (request) => request.url().endsWith("/api/purchases/search")
+    (request) => request.url().endsWith("/api/purchases/operations")
       && request.postDataJSON().pageSize === 10
       && request.postDataJSON().customerCpf === cpf,
   );
@@ -273,48 +329,81 @@ test("aplica CPF e valor no corpo e mantém os filtros ao paginar", async ({ pag
   await expect(page.getByRole("rowheader", { name: reference })).toBeVisible();
 
   const secondPage = page.waitForRequest(
-    (request) => request.url().endsWith("/api/purchases/search")
+    (request) => request.url().endsWith("/api/purchases/operations")
       && request.postDataJSON().page === 2,
   );
   await page.getByRole("button", { name: "Próxima página" }).click();
   expect((await secondPage).postDataJSON()).toMatchObject({ customerCpf: cpf, minTotalCents: 123456, page: 2 });
   await expect(page.getByRole("rowheader", { name: "woo:11" })).toBeVisible();
   expect(page.url()).not.toContain(cpf);
-  await expect(page.getByRole("table", { name: "Transações de compra" })).not.toContainText(cpf);
+  await expect(page.getByRole("table", { name: "Pedidos e compras" })).not.toContainText(cpf);
 });
 
 test("abre modal de detalhes com itens e observações ao clicar na referência", async ({ page }) => {
   await mockDashboard(page);
-  await page.goto("/transacoes");
-  await page.getByRole("button", { name: reference }).click();
+  const manual = { ...purchase, reference: "compra-012" };
+  await page.route("**/api/purchases/operations", (route) => route.fulfill({ json: operationResults([manual]) }));
+  await page.route(`**/api/purchases/${manual.id}`, (route) => route.fulfill({ json: { ...purchaseDetail, reference: manual.reference } }));
+  await page.goto("/pedidos");
+  const trigger = page.getByRole("button", { name: `Ver detalhes de ${manual.reference}` });
+  await trigger.click();
 
-  const dialog = page.getByRole("dialog", { name: reference });
+  const dialog = page.getByRole("dialog", { name: manual.reference });
   await expect(dialog).toBeVisible();
   await expect(dialog.getByText("Cabo USB-C")).toBeVisible();
   await expect(dialog.getByText("Suporte de mesa")).toBeVisible();
   await expect(dialog.getByText("Produto enviado para o cliente por SEDEX")).toBeVisible();
+  await expect(dialog.getByRole("heading", { name: manual.reference })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(dialog.getByRole("button", { name: "Fechar detalhes" })).toBeFocused();
 
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
+  await expect(trigger).toBeFocused();
 });
 
-test("navega da aba Clientes para Transações já filtrada pelo cliente", async ({ page }) => {
+test("redireciona Transações e alterna a situação na mesma lista de Pedidos", async ({ page }) => {
+  await mockDashboard(page);
+  const manual = { ...secondPurchase, reference: "compra-011" };
+  await page.route("**/api/purchases/operations", (route) => {
+    const { status } = route.request().postDataJSON();
+    const pending = operationResults([purchase]);
+    pending.items[0].ticketState = "pending_cancel";
+    return route.fulfill({ json: status === "review" ? pending : {
+      ...pending, items: [...pending.items, ...operationResults([manual]).items],
+    } });
+  });
+
+  await page.goto("/transacoes");
+  await expect(page).toHaveURL(/\/pedidos$/);
+  await expect(page.getByRole("link", { name: "Transações", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Ver detalhes de compra-011" })).toBeVisible();
+  const review = page.getByRole("button", { name: "Em análise", exact: true });
+  await review.click();
+  await expect(review).toHaveAttribute("aria-pressed", "true");
+  await expect(page.getByRole("table", { name: "Pedidos e compras" }).getByText("Cancelamento em análise", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ver detalhes de compra-011" })).toHaveCount(0);
+});
+
+test("navega da aba Clientes para Pedidos já filtrada pelo cliente", async ({ page }) => {
   await mockDashboard(page);
   await page.goto("/clientes");
   const filteredSearch = page.waitForRequest(
-    (request) => request.url().endsWith("/api/purchases/search")
-      && request.postDataJSON().customerName === purchase.customerName
+    (request) => request.url().endsWith("/api/purchases/operations")
+      && request.postDataJSON().customerId === 1
       && request.postDataJSON().pageSize === 10,
   );
   await page.getByRole("button", { name: purchase.customerName }).click();
-  expect((await filteredSearch).postDataJSON()).toMatchObject({ customerName: purchase.customerName, page: 1 });
-  await expect(page).toHaveURL(/\/transacoes$/);
-  await expect(page.getByLabel("Nome do cliente")).toHaveValue(purchase.customerName);
+  const payload = (await filteredSearch).postDataJSON();
+  expect(payload).toMatchObject({ customerId: 1, page: 1 });
+  expect(payload).not.toHaveProperty("customerName");
+  await expect(page).toHaveURL(/\/pedidos$/);
+  await expect(page.getByRole("form", { name: "Filtros de pedidos" })).toContainText(purchase.customerName);
 });
 
 test("exibe erros por campo retornados pela API em 422", async ({ page }) => {
   await mockDashboard(page);
-  await page.route("**/api/purchases/search", (route) => {
+  await page.route("**/api/purchases/operations", (route) => {
     const request: SearchRequest = route.request().postDataJSON();
     if (request.reference === "invalida") {
       return route.fulfill({
@@ -325,10 +414,10 @@ test("exibe erros por campo retornados pela API em 422", async ({ page }) => {
         },
       });
     }
-    return route.fulfill({ json: results([purchase]) });
+    return route.fulfill({ json: operationResults([purchase]) });
   });
 
-  await page.goto("/transacoes");
+  await page.goto("/pedidos");
   await expect(page.getByRole("rowheader", { name: reference })).toBeVisible();
   await page.getByLabel("Referência", { exact: true }).fill("invalida");
   await page.getByRole("button", { name: "Aplicar filtros" }).click();
@@ -341,18 +430,18 @@ test("exibe carregamento, permite tentar novamente e representa resultado vazio"
   let releaseFirstRequest!: () => void;
   const firstRequest = new Promise<void>((resolve) => { releaseFirstRequest = resolve; });
   let recovered = false;
-  await page.route("**/api/purchases/search", async (route) => {
+  await page.route("**/api/purchases/operations", async (route) => {
     if (route.request().postDataJSON().pageSize !== 10) return route.fallback();
     if (!recovered) {
       await firstRequest;
       await route.fulfill({ status: 503, json: { message: "Consulta indisponível." } });
       return;
     }
-    await route.fulfill({ json: results([]) });
+    await route.fulfill({ json: operationResults([]) });
   });
 
-  await page.goto("/transacoes");
-  await expect(page.getByText("Carregando transações…")).toBeVisible();
+  await page.goto("/pedidos");
+  await expect(page.getByText("Carregando pedidos…")).toBeVisible();
   releaseFirstRequest();
   await expect(page.getByRole("alert").filter({ hasText: "Consulta indisponível." })).toBeVisible();
   recovered = true;
@@ -364,28 +453,30 @@ test("cancela uma consulta anterior quando novos filtros são aplicados", async 
   await mockDashboard(page);
   let releaseSlowRequest!: () => void;
   const slowRequest = new Promise<void>((resolve) => { releaseSlowRequest = resolve; });
-  await page.route("**/api/purchases/search", async (route) => {
+  await page.route("**/api/purchases/operations", async (route) => {
     const input: SearchRequest = route.request().postDataJSON();
     if (input.pageSize !== 10) return route.fallback();
     if (input.reference === "demorada") {
       await slowRequest;
-      await route.fulfill({ json: results([purchase]) });
+      await route.fulfill({ json: operationResults([purchase]) });
       return;
     }
 
-    await route.fulfill({ json: results([secondPurchase]) });
+    await route.fulfill({ json: operationResults([secondPurchase]) });
   });
 
-  await page.goto("/transacoes");
+  await page.goto("/pedidos");
   await expect(page.getByRole("rowheader", { name: "woo:11" })).toBeVisible();
   const slowStarted = page.waitForRequest(
-    (request) => request.url().endsWith("/api/purchases/search")
+    (request) => request.url().endsWith("/api/purchases/operations")
       && request.postDataJSON().pageSize === 10
       && request.postDataJSON().reference === "demorada",
   );
   await page.getByLabel("Referência", { exact: true }).fill("demorada");
   await page.getByRole("button", { name: "Aplicar filtros" }).click();
   const request = await slowStarted;
+  await expect(page.getByText("Carregando pedidos…")).toBeVisible();
+  await expect(page.getByRole("button", { name: "Ver detalhes de woo:11" })).toHaveCount(0);
   const slowCancelled = page.waitForEvent("requestfailed", { predicate: (failed) => failed === request });
   await page.getByLabel("Referência", { exact: true }).fill("nova");
   await page.getByRole("button", { name: "Aplicar filtros" }).click();
@@ -537,19 +628,19 @@ test("abre Integrações no mobile com fila zerada e sem entregas registradas", 
   expect(widths[0]).toBeLessThanOrEqual(widths[1]);
 });
 
-test("busca referência pelo atalho e abre a página de transações filtrada", async ({ page }) => {
+test("busca referência pelo atalho e abre a página de pedidos filtrada", async ({ page }) => {
   await mockDashboard(page);
   await page.goto("/");
   await expect(page.getByRole("heading", { name: "Visão geral", exact: true })).toBeVisible();
   await page.keyboard.press("Control+k");
-  const search = page.getByRole("textbox", { name: "Buscar transação por referência" });
+  const search = page.getByRole("textbox", { name: "Buscar pedido por referência" });
   await expect(search).toBeFocused();
   await search.fill(reference);
-  const filteredSearch = page.waitForRequest((request) => request.url().endsWith("/api/purchases/search")
+  const filteredSearch = page.waitForRequest((request) => request.url().endsWith("/api/purchases/operations")
     && request.postDataJSON().reference === reference && request.postDataJSON().pageSize === 10);
   await search.press("Enter");
   expect((await filteredSearch).postDataJSON()).toMatchObject({ reference, page: 1 });
-  await expect(page).toHaveURL(/\/transacoes$/);
+  await expect(page).toHaveURL(/\/pedidos$/);
   await expect(page.getByLabel("Referência", { exact: true })).toHaveValue(reference);
 });
 
@@ -560,8 +651,8 @@ test("separa as páginas e mantém a navegação acessível no mobile", async ({
   await expect(page.getByRole("heading", { name: "Visão geral", exact: true })).toBeVisible();
   await expect(page.getByRole("region", { name: "Evolução das compras" })).toBeVisible();
   await expect(page.getByRole("region", { name: "Fila de pedidos" })).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Transações recentes" })).toBeVisible();
-  await expect(page.getByRole("table", { name: "Transações de compra" })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Pedidos recentes" })).toBeVisible();
+  await expect(page.getByRole("table", { name: "Pedidos e compras" })).toHaveCount(0);
   await expect(page.getByRole("table", { name: "Totais por cliente" })).toHaveCount(0);
   await expect(page.getByRole("table", { name: "Totais por produto" })).toHaveCount(0);
 
@@ -580,10 +671,10 @@ test("separa as páginas e mantém a navegação acessível no mobile", async ({
   await expect(page.getByRole("heading", { name: "Clientes", exact: true })).toBeVisible();
   await expect(page.getByRole("list", { name: "Totais por cliente" })).toContainText("Cliente de teste");
   await expect(page.getByRole("table", { name: "Totais por produto" })).toHaveCount(0);
-  await page.getByRole("link", { name: "Transações", exact: true }).click();
-  await expect(page).toHaveURL(/\/transacoes$/);
-  await expect(page.getByRole("heading", { name: "Transações", exact: true })).toBeInViewport();
-  await expect(page.getByRole("list", { name: "Transações de compra" })).toContainText(reference);
+  await page.getByRole("link", { name: "Pedidos", exact: true }).click();
+  await expect(page).toHaveURL(/\/pedidos$/);
+  await expect(page.getByRole("heading", { name: "Pedidos", exact: true })).toBeInViewport();
+  await expect(page.getByRole("list", { name: "Pedidos e compras" })).toContainText(reference);
   const widths = await page.evaluate(() => [document.documentElement.scrollWidth, window.innerWidth]);
   expect(widths[0]).toBeLessThanOrEqual(widths[1]);
 });
@@ -592,9 +683,9 @@ for (const width of [320, 768]) {
   test(`exibe todos os campos das compras sem rolagem lateral a ${width} px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 844 });
     await mockDashboard(page);
-    await page.goto("/transacoes");
+    await page.goto("/pedidos");
 
-    const transactions = page.getByRole("list", { name: "Transações de compra" });
+    const transactions = page.getByRole("list", { name: "Pedidos e compras" });
     const record = transactions.getByRole("listitem");
     await expect(record).toContainText(reference);
     await expect(record).toContainText("Cliente de teste");
@@ -602,47 +693,37 @@ for (const width of [320, 768]) {
     await expect(record).toContainText("Itens");
     await expect(record).toContainText("R$ 22,00");
     await expect(record).toContainText("R$ 3,00");
-    await expect(page.getByRole("table", { name: "Transações de compra" })).toHaveCount(0);
+    await expect(page.getByRole("table", { name: "Pedidos e compras" })).toHaveCount(0);
     expect(await transactions.evaluate((list) => list.scrollWidth <= list.clientWidth)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
     const date = page.getByLabel("Data inicial");
+    await expect(date).toBeHidden();
+    await page.getByRole("button", { name: "Mais filtros" }).click();
     await expect(date).toBeVisible();
-    expect((await date.boundingBox())?.width).toBeGreaterThan(180);
+    expect((await date.boundingBox())?.width).toBeGreaterThanOrEqual(125);
     await date.fill("2026-12-10");
     await expect(date).toHaveValue("2026-12-10");
   });
 }
 
-test("emite em PDF o relatório de transações com snapshot maxId nas páginas seguintes", async ({ page }) => {
+test("emite em PDF os pedidos confirmados em uma única leitura", async ({ page }) => {
   await mockDashboard(page);
-  const requests: SearchRequest[] = [];
-  await page.route("**/api/purchases/search", (route) => {
-    const request: SearchRequest = route.request().postDataJSON();
-    if (request.pageSize !== 100) return route.fallback();
+  const requests: ReportRequest[] = [];
+  await page.route("**/api/purchases/report", (route) => {
+    const request: ReportRequest = route.request().postDataJSON();
     requests.push(request);
-    const pageNumber = request.page ?? 1;
-    const items = pageNumber === 1
-      ? Array.from({ length: 100 }, (_, index) => ({
-        ...purchase,
-        id: index + 1,
-        reference: `woo:${index + 1}`,
-      }))
-      : [{ ...secondPurchase, id: 101, reference: "woo:101" }];
-    return route.fulfill({
-      json: {
-        items,
-        pagination: { page: pageNumber, pageSize: 100, totalItems: 101, totalPages: 2 },
-        snapshotMaxId: 101,
-      },
-    });
+    const items = Array.from({ length: 101 }, (_, index) => ({
+      ...purchase, id: index + 1, reference: `woo:${index + 1}`,
+    }));
+    return route.fulfill({ json: { report: "orders", items } });
   });
 
   await page.goto("/");
   await page.getByRole("link", { name: "Relatórios", exact: true }).click();
   await expect(page).toHaveURL(/\/relatorios$/);
   await expect(page.getByRole("heading", { name: "Relatórios", exact: true })).toBeVisible();
-  await page.getByLabel("Tipo de relatório").selectOption({ label: "Transações" });
+  await page.getByLabel("Tipo de relatório").selectOption({ label: "Pedidos confirmados" });
   await page.getByLabel("Data inicial").fill("2026-12-01");
   await page.getByLabel("Data final").fill("2026-12-10");
 
@@ -653,32 +734,32 @@ test("emite em PDF o relatório de transações com snapshot maxId nas páginas 
   const data = await readFile(await download.path());
   expect(data.subarray(0, 5).toString("ascii")).toBe("%PDF-");
   expect(requests).toEqual([
-    { dateFrom: "2026-12-01", dateTo: "2026-12-10", page: 1, pageSize: 100 },
-    { dateFrom: "2026-12-01", dateTo: "2026-12-10", page: 2, pageSize: 100, maxId: 101 },
+    { dateFrom: "2026-12-01", dateTo: "2026-12-10", report: "orders" },
   ]);
 });
 
-for (const { label, groupBy } of [
-  { label: "Clientes", groupBy: "customer" },
-  { label: "Produtos", groupBy: "product" },
+for (const { label, report } of [
+  { label: "Clientes", report: "customer" },
+  { label: "Produtos", report: "product" },
 ] as const) {
   test(`emite em PDF o relatório de ${label.toLocaleLowerCase("pt-BR")}`, async ({ page }) => {
     await mockDashboard(page);
+    await page.route("**/api/purchases/report", (route) => route.fulfill({
+      json: { report, items: [{ id: 1, name: label, purchaseCount: 2, totalCents: 4200, averageCents: 2100 }] },
+    }));
     await page.goto("/relatorios");
     await page.getByLabel("Tipo de relatório").selectOption({ label });
     await page.getByLabel("Data inicial").fill("2026-12-01");
     await page.getByLabel("Data final").fill("2026-12-10");
 
-    const breakdownStarted = page.waitForRequest("**/api/purchases/breakdown");
+    const reportStarted = page.waitForRequest("**/api/purchases/report");
     const downloadStarted = page.waitForEvent("download");
     await page.getByRole("button", { name: "Emitir PDF" }).click();
-    const [request, download] = await Promise.all([breakdownStarted, downloadStarted]);
+    const [request, download] = await Promise.all([reportStarted, downloadStarted]);
     expect(request.postDataJSON()).toEqual({
       dateFrom: "2026-12-01",
       dateTo: "2026-12-10",
-      groupBy,
-      page: 1,
-      pageSize: 100,
+      report,
     });
     expect((await readFile(await download.path())).subarray(0, 5).toString("ascii")).toBe("%PDF-");
   });

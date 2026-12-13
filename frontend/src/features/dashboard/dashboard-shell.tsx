@@ -1,7 +1,7 @@
 "use client";
 
 import {
-  ArrowClockwiseIcon, ChartBarIcon, CubeIcon, PlugsIcon, ReceiptIcon,
+  ArrowClockwiseIcon, ChartBarIcon, CubeIcon, PlugsIcon,
   ShoppingCartIcon, SignOutIcon, SquaresFourIcon, UsersIcon,
 } from "@phosphor-icons/react";
 import Link from "next/link";
@@ -14,11 +14,8 @@ import { clearQueryCache, useRemoteQuery } from "@/lib/query/use-remote-query";
 import { DashboardProvider, useDashboardControls } from "./dashboard-context";
 import { DashboardSearch } from "./dashboard-search";
 
-export { useDashboardControls } from "./dashboard-context";
-
 const menu = [
   { href: "/", label: "Visão geral", icon: SquaresFourIcon },
-  { href: "/transacoes", label: "Transações", icon: ReceiptIcon },
   { href: "/pedidos", label: "Pedidos", icon: ShoppingCartIcon },
   { href: "/clientes", label: "Clientes", icon: UsersIcon },
   { href: "/produtos", label: "Produtos", icon: CubeIcon },
@@ -46,14 +43,14 @@ function DashboardFrame({
     null,
     sessionRevision,
     onUnauthorized,
-    { enabled: !initialSessionVerified, keepPreviousData: false },
+    { enabled: !initialSessionVerified, cache: false },
   );
 
   const sessionReady = initialSessionVerified || clientSession.status === "success";
 
   function searchReference(reference: string) {
     setQuickReferenceValue(reference);
-    router.push("/transacoes");
+    router.push("/pedidos");
   }
 
   async function handleLogout() {
@@ -88,7 +85,7 @@ function DashboardFrame({
             return (
               <Link key={href} href={href} aria-current={current ? "page" : undefined}
                 className={current ? "sidebar-link sidebar-link-current" : "sidebar-link"}
-                onClick={href === "/transacoes" && !current ? clearQuickReference : undefined}>
+                onClick={href === "/pedidos" && !current ? clearQuickReference : undefined}>
                 <Icon aria-hidden="true" weight={current ? "fill" : "regular"} />
                 <span>{label}</span>
               </Link>

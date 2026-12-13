@@ -24,8 +24,8 @@ export function DashboardSearch({ onSearch }: { onSearch: (reference: string) =>
 
   return (
     <form className="dashboard-search" role="search" onSubmit={submit}>
-      <button type="submit" aria-label="Buscar transação"><MagnifyingGlassIcon aria-hidden="true" /></button>
-      <input ref={field} aria-label="Buscar transação por referência" placeholder="Buscar por referência..." maxLength={120} autoComplete="off" />
+      <button type="submit" aria-label="Buscar pedido"><MagnifyingGlassIcon aria-hidden="true" /></button>
+      <input ref={field} aria-label="Buscar pedido por referência" placeholder="Buscar por referência..." maxLength={120} autoComplete="off" />
       <kbd aria-hidden="true">Ctrl K</kbd>
     </form>
   );

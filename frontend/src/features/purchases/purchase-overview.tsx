@@ -10,7 +10,7 @@ import { formatCents, formatCount } from "./format";
 import { Pagination } from "./pagination";
 import { PanelFeedback } from "./panel-feedback";
 import { ResponsivePurchaseTable } from "./responsive-purchase-table";
-import type { QueryState } from "./use-remote-query";
+import type { QueryState } from "@/lib/query/use-remote-query";
 
 function Metrics({ data }: { data: PurchaseSummary }) {
   const values = [
@@ -71,7 +71,7 @@ export function BreakdownPanel({ id, title, entity, data, onPageChange, onRetry,
   data: QueryState<BreakdownResult>;
   onPageChange: (page: number) => void;
   onRetry: () => void;
-  onSelectEntity?: (name: string) => void;
+  onSelectEntity?: (id: number, name: string) => void;
 }) {
   const entityKey = entity.toLocaleLowerCase("pt-BR");
 
@@ -93,7 +93,7 @@ export function BreakdownPanel({ id, title, entity, data, onPageChange, onRetry,
                   <button
                     type="button"
                     className="entity-link-button"
-                    onClick={() => onSelectEntity(item.name)}
+                    onClick={() => onSelectEntity(item.id, item.name)}
                   >
                     {item.name}
                   </button>

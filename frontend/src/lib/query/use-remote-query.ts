@@ -12,6 +12,8 @@ type CacheEntry = {
 };
 
 const queryCache = new Map<string, CacheEntry>();
+const cacheTtl = 30_000;
+const cacheSize = 32;
 
 export function clearQueryCache() {
   queryCache.clear();
@@ -27,10 +29,9 @@ export function useRemoteQuery<Input, Output>(
   input: Input,
   revision: number,
   onUnauthorized: () => void,
-  options?: { enabled?: boolean; keepPreviousData?: boolean; cache?: boolean },
+  options?: { enabled?: boolean; cache?: boolean },
 ): QueryState<Output> {
   const enabled = options?.enabled ?? true;
-  const keepPreviousData = options?.keepPreviousData ?? true;
   const cache = options?.cache ?? true;
   const cacheKey = serializeKey(scope, input);
 
@@ -40,7 +41,7 @@ export function useRemoteQuery<Input, Output>(
     state: QueryState<Output>;
   } | null>(() => {
     const cached = cache ? queryCache.get(cacheKey) : undefined;
-    return cached
+    return cached && Date.now() - cached.updatedAt < cacheTtl
       ? { key: cacheKey, revision, state: { status: "success", data: cached.data as Output, refreshing: true } }
       : null;
   });
@@ -55,7 +56,14 @@ export function useRemoteQuery<Input, Output>(
         const data = await query(input, controller.signal);
 
         if (!controller.signal.aborted) {
-          if (cache) queryCache.set(cacheKey, { data, updatedAt: Date.now() });
+          if (cache) {
+            queryCache.delete(cacheKey);
+            queryCache.set(cacheKey, { data, updatedAt: Date.now() });
+            if (queryCache.size > cacheSize) {
+              const oldest = queryCache.keys().next().value;
+              if (oldest !== undefined) queryCache.delete(oldest);
+            }
+          }
           setResult({ key: cacheKey, revision, state: { status: "success", data, refreshing: false } });
         }
       } catch (error) {
@@ -78,7 +86,9 @@ export function useRemoteQuery<Input, Output>(
       }
     }
 
-    void load();
+    queueMicrotask(() => {
+      if (!controller.signal.aborted) void load();
+    });
     return () => controller.abort();
     // cacheKey serializes input deterministically, avoiding unnecessary refetches on reference identity changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -92,12 +102,7 @@ export function useRemoteQuery<Input, Output>(
     return result.state;
   }
 
-  const cached = cache ? queryCache.get(cacheKey) : undefined;
-  if (cached) {
-    return { status: "success", data: cached.data as Output, refreshing: true };
-  }
-
-  if (keepPreviousData && result?.state.status === "success") {
+  if (result?.key === cacheKey && result.state.status === "success") {
     return { status: "success", data: result.state.data, refreshing: true };
   }
 

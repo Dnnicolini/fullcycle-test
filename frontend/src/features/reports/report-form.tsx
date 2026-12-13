@@ -2,17 +2,17 @@
 
 import { DownloadSimpleIcon } from "@phosphor-icons/react";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { useDashboardControls } from "@/features/dashboard/dashboard-shell";
+import { useDashboardControls } from "@/features/dashboard/dashboard-context";
 import { formatCount } from "@/features/purchases/format";
 import { purchasePeriodFilters } from "@/features/purchases/purchase-period";
-import { ApiError, isUnauthorized } from "@/lib/api/client";
+import { errorMessage, isUnauthorized } from "@/lib/api/client";
 import { loadReport, reportTypes, type ReportType } from "./report-data";
 import { downloadReport } from "./report-pdf";
 import "./reports.css";
 
 export function ReportForm() {
   const { onUnauthorized } = useDashboardControls();
-  const [type, setType] = useState<ReportType>("transactions");
+  const [type, setType] = useState<ReportType>("orders");
   const [dates, setDates] = useState(() => purchasePeriodFilters("30d"));
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
@@ -50,11 +50,13 @@ export function ReportForm() {
       if (isUnauthorized(reason)) {
         onUnauthorized();
       } else {
-        setError(reason instanceof ApiError ? reason.message : "Não foi possível emitir o PDF. Tente novamente.");
+        setError(errorMessage(reason));
       }
     } finally {
-      active.current = null;
-      if (!request.signal.aborted) setPending(false);
+      if (active.current === request) {
+        active.current = null;
+        if (!request.signal.aborted) setPending(false);
+      }
     }
   }
 
@@ -64,6 +66,13 @@ export function ReportForm() {
     setError("");
   }
 
+  function cancel() {
+    active.current?.abort();
+    active.current = null;
+    setPending(false);
+    setStatus("Emissão cancelada.");
+  }
+
   return (
     <form className="report-form data-panel" aria-label="Emitir relatório" onSubmit={emit} aria-busy={pending}>
       <div className="report-fields">
@@ -71,7 +80,7 @@ export function ReportForm() {
           <label htmlFor="report-type">Tipo de relatório</label>
           <select id="report-type" value={type} disabled={pending} onChange={(event) => {
             const value = event.currentTarget.value;
-            if (value === "transactions" || value === "customer" || value === "product") setType(value);
+            if (value === "orders" || value === "customer" || value === "product") setType(value);
             setStatus("");
             setError("");
           }}>
@@ -90,6 +99,7 @@ export function ReportForm() {
         </div>
       </div>
       <div className="report-actions">
+        {pending && <button className="button button-outline" type="button" onClick={cancel}>Cancelar emissão</button>}
         <button className="button button-primary" type="submit" disabled={pending}>
           {pending ? <span className="loading-mark" aria-hidden="true" /> : <DownloadSimpleIcon aria-hidden="true" />}
           {pending ? "Emitindo…" : "Emitir PDF"}

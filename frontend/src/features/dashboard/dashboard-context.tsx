@@ -10,6 +10,7 @@ type ScopedRevisions = Record<RefreshScope, number>;
 
 type QuickFilters = {
   filters: PurchaseFiltersInput;
+  customerLabel?: string;
   key: number;
 };
 
@@ -19,7 +20,7 @@ type DashboardControls = {
   onUnauthorized: () => void;
   clearQuickReference: () => void;
   setQuickReferenceValue: (reference: string) => void;
-  setQuickFilters: (filters: PurchaseFiltersInput) => void;
+  setQuickFilters: (filters: PurchaseFiltersInput, customerLabel?: string) => void;
   quickFilters: QuickFilters | null;
 };
 
@@ -61,8 +62,8 @@ export function DashboardProvider({
   }, []);
 
   const clearQuickReference = useCallback(() => setQuickFiltersState(null), []);
-  const setQuickFilters = useCallback((filters: PurchaseFiltersInput) => {
-    setQuickFiltersState((current) => ({ filters, key: (current?.key ?? 0) + 1 }));
+  const setQuickFilters = useCallback((filters: PurchaseFiltersInput, customerLabel?: string) => {
+    setQuickFiltersState((current) => ({ filters, customerLabel, key: (current?.key ?? 0) + 1 }));
   }, []);
   const setQuickReferenceValue = useCallback((reference: string) => {
     setQuickFilters(reference ? { reference } : {});

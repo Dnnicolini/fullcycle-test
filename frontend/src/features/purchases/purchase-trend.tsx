@@ -2,7 +2,7 @@ import { useState, type CSSProperties } from "react";
 import { formatCents } from "./format";
 import { PanelFeedback } from "./panel-feedback";
 import type { PurchaseTrendPoint } from "./purchase-period";
-import type { QueryState } from "./use-remote-query";
+import type { QueryState } from "@/lib/query/use-remote-query";
 
 const axisDivisions = 4;
 const axisCurrency = new Intl.NumberFormat("pt-BR", {

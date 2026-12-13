@@ -1,4 +1,4 @@
-import { FunnelSimpleIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
+import { CaretDownIcon, MagnifyingGlassIcon } from "@phosphor-icons/react";
 import { useState, type FormEvent } from "react";
 import type { PurchaseFiltersInput } from "@/lib/api/client";
 import { MAX_CENTS } from "@/lib/config";
@@ -32,6 +32,8 @@ const fields = [
   icon?: true;
   placeholder?: string;
 }[];
+
+const advancedFields = fields.slice(2);
 
 function centsFromInput(input: string) {
   const value = input.trim();
@@ -68,8 +70,9 @@ function isValidCpf(input: string): boolean {
   return true;
 }
 
-export function PurchaseFilters({ initialFilters, serverErrors, onApply }: {
+export function PurchaseFilters({ initialFilters, customerLabel, serverErrors, onApply }: {
   initialFilters: PurchaseFiltersInput;
+  customerLabel?: string;
   serverErrors?: Record<string, string>;
   onApply: (filters: PurchaseFiltersInput) => void;
 }) {
@@ -84,6 +87,13 @@ export function PurchaseFilters({ initialFilters, serverErrors, onApply }: {
     maximum: amountInReais(initialFilters.maxTotalCents),
   }));
   const [error, setError] = useState<string | null>(null);
+  const [advanced, setAdvanced] = useState(() => Boolean(
+    initialFilters.customerEmail || initialFilters.customerCpf || initialFilters.dateFrom || initialFilters.dateTo ||
+    initialFilters.minTotalCents !== undefined || initialFilters.maxTotalCents !== undefined,
+  ));
+  const activeCustomer = initialFilters.customerId;
+  const hasAdvancedValues = advancedFields.some(({ key }) => draft[key] !== "");
+  const expanded = advanced || advancedFields.some(({ apiField }) => Boolean(serverErrors?.[apiField]));
 
   function apply(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -115,6 +125,7 @@ export function PurchaseFilters({ initialFilters, serverErrors, onApply }: {
     setError(null);
     onApply({
       reference: draft.reference.trim() || undefined,
+      customerId: activeCustomer,
       customerName: draft.customerName.trim() || undefined,
       customerEmail: draft.customerEmail.trim() || undefined,
       customerCpf: draft.customerCpf.trim() || undefined,
@@ -128,47 +139,65 @@ export function PurchaseFilters({ initialFilters, serverErrors, onApply }: {
   function clear() {
     setDraft(emptyDraft);
     setError(null);
+    setAdvanced(false);
     onApply({});
   }
 
+  function renderField(field: typeof fields[number]) {
+    const fieldError = serverErrors?.[field.apiField];
+    const errorId = fieldError ? `filter-${field.key}-error` : undefined;
+    return (
+      <div className="form-field" key={field.key}>
+        <label htmlFor={`filter-${field.key}`}>{field.label}</label>
+        <div className={"icon" in field ? "input-with-icon" : undefined}>
+          {"icon" in field && <MagnifyingGlassIcon aria-hidden="true" />}
+          <input
+            id={`filter-${field.key}`}
+            type={"type" in field ? field.type : "text"}
+            inputMode={"inputMode" in field ? field.inputMode : undefined}
+            placeholder={"placeholder" in field ? field.placeholder : undefined}
+            aria-invalid={fieldError ? true : undefined}
+            aria-describedby={errorId}
+            onInvalid={() => { if (advancedFields.includes(field)) setAdvanced(true); }}
+            value={draft[field.key]}
+            onChange={(event) => {
+              const value = event.currentTarget.value;
+              setDraft((current) => ({ ...current, [field.key]: value }));
+            }}
+          />
+        </div>
+        {fieldError && <span id={errorId} className="form-error" role="alert">{fieldError}</span>}
+      </div>
+    );
+  }
+
   return (
-    <form className="filter-panel data-panel" onSubmit={apply} aria-label="Filtros de compras" autoComplete="off">
-      <div className="filter-grid">
-        {fields.map((field) => {
-          const fieldError = serverErrors?.[field.apiField];
-          const errorId = fieldError ? `filter-${field.key}-error` : undefined;
-          return (
-            <div className="form-field" key={field.key}>
-              <label htmlFor={`filter-${field.key}`}>{field.label}</label>
-              <div className={"icon" in field ? "input-with-icon" : undefined}>
-                {"icon" in field && <MagnifyingGlassIcon aria-hidden="true" />}
-                <input
-                  id={`filter-${field.key}`}
-                  type={"type" in field ? field.type : "text"}
-                  inputMode={"inputMode" in field ? field.inputMode : undefined}
-                  placeholder={"placeholder" in field ? field.placeholder : undefined}
-                  aria-invalid={fieldError ? true : undefined}
-                  aria-describedby={errorId}
-                  value={draft[field.key]}
-                  onChange={(event) => {
-                    const value = event.currentTarget.value;
-                    setDraft((current) => ({ ...current, [field.key]: value }));
-                  }}
-                />
-              </div>
-              {fieldError && <span id={errorId} className="form-error" role="alert">{fieldError}</span>}
-            </div>
-          );
-        })}
+    <form className="filter-panel data-panel" onSubmit={apply} aria-label="Filtros de pedidos" autoComplete="off">
+      {activeCustomer !== undefined && (
+        <div className="filter-customer">
+          <p><strong>Cliente</strong> {customerLabel ?? `#${activeCustomer}`}</p>
+          <button className="button button-plain" type="button" onClick={clear}>Limpar filtros</button>
+        </div>
+      )}
+      <div className="filter-toolbar">
+        {fields.slice(0, activeCustomer === undefined ? 2 : 1).map(renderField)}
+        <div className="filter-actions">
+          <button className="button button-plain filter-toggle" type="button" aria-expanded={expanded}
+            aria-controls="filter-advanced" onClick={() => setAdvanced(!expanded)}>
+            <CaretDownIcon aria-hidden="true" /> Mais filtros{hasAdvancedValues ? " ativos" : ""}
+          </button>
+          <button className="button button-primary" type="submit">
+            <MagnifyingGlassIcon aria-hidden="true" /> Aplicar filtros
+          </button>
+        </div>
       </div>
+      <div id="filter-advanced" hidden={!expanded}>
+        <div className="filter-grid">{advancedFields.map(renderField)}</div>
+      </div>
+      {activeCustomer === undefined && (draft.reference || draft.customerName || hasAdvancedValues) && (
+        <button className="button button-plain filter-clear" type="button" onClick={clear}>Limpar filtros</button>
+      )}
       {error && <p className="form-error" role="alert">{error}</p>}
-      <div className="filter-actions">
-        <button className="button button-plain" type="button" onClick={clear}>Limpar filtros</button>
-        <button className="button button-primary" type="submit">
-          <FunnelSimpleIcon aria-hidden="true" />
-          Aplicar filtros
-        </button>
-      </div>
     </form>
   );
 }

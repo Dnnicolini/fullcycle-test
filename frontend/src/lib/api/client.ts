@@ -1,3 +1,4 @@
+import createClient from "openapi-fetch";
 import type { components, paths } from "./schema";
 
 type JsonRequest<Route extends keyof paths> = paths[Route]["post"] extends {
@@ -9,12 +10,17 @@ type JsonResponse<Route extends keyof paths> = paths[Route]["post"] extends {
 } ? Body : never;
 
 type SearchRoute = "/api/purchases/search";
+type OperationsRoute = "/api/purchases/operations";
 type SummaryRoute = "/api/purchases/summary";
 type BreakdownRoute = "/api/purchases/breakdown";
 type TrendRoute = "/api/purchases/trend";
+type ReportRoute = "/api/purchases/report";
 
 export type SearchRequest = JsonRequest<SearchRoute>;
 export type SearchResult = JsonResponse<SearchRoute>;
+export type OperationsSearchRequest = JsonRequest<OperationsRoute>;
+export type OperationsSearchResult = JsonResponse<OperationsRoute>;
+export type OperationPurchase = OperationsSearchResult["items"][number];
 export type PurchaseFiltersInput = Omit<SearchRequest, "page" | "pageSize">;
 export type PurchaseSummary = JsonResponse<SummaryRoute>;
 export type BreakdownRequest = JsonRequest<BreakdownRoute>;
@@ -22,12 +28,11 @@ export type BreakdownResult = JsonResponse<BreakdownRoute>;
 export type BreakdownGroup = BreakdownRequest["groupBy"];
 export type TrendRequest = JsonRequest<TrendRoute>;
 export type TrendResult = JsonResponse<TrendRoute>;
+export type ReportRequest = JsonRequest<ReportRoute>;
 export type LoginInput = JsonRequest<"/api/dashboard/login">;
 export type PurchaseQueueStatus = paths["/api/dashboard/queue"]["get"]["responses"][200]["content"]["application/json"];
 export type IntegrationStatus = paths["/api/dashboard/integrations"]["get"]["responses"][200]["content"]["application/json"];
 export type PurchaseDetail = paths["/api/purchases/{id}"]["get"]["responses"][200]["content"]["application/json"];
-export type DashboardOrderPage = components["schemas"]["DashboardOrderPage"];
-export type DashboardOrder = components["schemas"]["DashboardOrder"];
 export type DashboardOrderDetail = paths["/api/dashboard/orders/{id}"]["get"]["responses"][200]["content"]["application/json"];
 export type OrderTicket = components["schemas"]["OrderTicket"];
 export type OpenOrderTicket = components["schemas"]["OpenOrderTicket"];
@@ -85,116 +90,100 @@ async function readError(response: Response): Promise<{ message: string; errors:
   return { message: fallback, errors: {} };
 }
 
-async function post(route: string, body: unknown, signal?: AbortSignal) {
-  const response = await fetch(route, {
-    method: "POST",
-    credentials: "same-origin",
-    cache: "no-store",
-    headers: { Accept: "application/json", "Content-Type": "application/json" },
-    body: JSON.stringify(body),
-    signal,
-  });
+const api = createClient<paths>({
+  baseUrl: globalThis.location?.origin,
+  credentials: "same-origin",
+  cache: "no-store",
+  headers: { Accept: "application/json" },
+});
 
-  if (!response.ok) {
+api.use({
+  async onResponse({ response }) {
+    if (response.ok) return;
     const { message, errors } = await readError(response);
     throw new ApiError(response.status, message, errors);
-  }
+  },
+});
 
-  return response;
+function dashboardOrigin() {
+  return { header: { Origin: window.location.origin } };
 }
 
-async function postJson<Route extends SearchRoute | SummaryRoute | BreakdownRoute | TrendRoute>(
-  route: Route,
-  body: JsonRequest<Route>,
-  signal: AbortSignal,
-): Promise<JsonResponse<Route>> {
-  const response = await post(route, body, signal);
-  return response.json();
+async function jsonData<Data>(request: Promise<{ data?: Data; response: Response }>): Promise<Data> {
+  const { data, response } = await request;
+  if (data === undefined) throw new ApiError(response.status, "A API retornou uma resposta vazia.");
+  return data;
 }
 
 export function searchPurchases(filters: SearchRequest, signal: AbortSignal) {
-  return postJson("/api/purchases/search", filters, signal);
+  return jsonData(api.POST("/api/purchases/search", { params: dashboardOrigin(), body: filters, signal }));
+}
+
+export function searchPurchaseOperations(filters: OperationsSearchRequest, signal: AbortSignal) {
+  return jsonData(api.POST("/api/purchases/operations", { params: dashboardOrigin(), body: filters, signal }));
 }
 
 export function getPurchaseSummary(filters: PurchaseFiltersInput, signal: AbortSignal) {
-  return postJson("/api/purchases/summary", filters, signal);
+  return jsonData(api.POST("/api/purchases/summary", { params: dashboardOrigin(), body: filters, signal }));
 }
 
 export function getPurchaseBreakdown(filters: BreakdownRequest, signal: AbortSignal) {
-  return postJson("/api/purchases/breakdown", filters, signal);
+  return jsonData(api.POST("/api/purchases/breakdown", { params: dashboardOrigin(), body: filters, signal }));
 }
 
 export function fetchPurchaseTrend(filters: TrendRequest, signal: AbortSignal) {
-  return postJson("/api/purchases/trend", filters, signal);
+  return jsonData(api.POST("/api/purchases/trend", { params: dashboardOrigin(), body: filters, signal }));
+}
+
+export function getPurchaseReport(input: ReportRequest, signal: AbortSignal) {
+  return jsonData(api.POST("/api/purchases/report", { params: dashboardOrigin(), body: input, signal }));
 }
 
 export async function login(input: LoginInput) {
-  await post("/api/dashboard/login", input);
-}
-
-async function get(route: string, signal: AbortSignal) {
-  const response = await fetch(route, {
-    credentials: "same-origin",
-    cache: "no-store",
-    headers: { Accept: "application/json" },
-    signal,
-  });
-  if (!response.ok) {
-    const { message, errors } = await readError(response);
-    throw new ApiError(response.status, message, errors);
-  }
-  return response;
+  await api.POST("/api/dashboard/login", { params: dashboardOrigin(), body: input });
 }
 
 export async function checkDashboardSession(_input: null, signal: AbortSignal) {
-  await get("/api/dashboard/session", signal);
+  await api.GET("/api/dashboard/session", { signal });
 }
 
 export async function getPurchaseQueueStatus(
   input: { fresh?: boolean } | null,
   signal: AbortSignal,
 ): Promise<PurchaseQueueStatus> {
-  const route = input?.fresh ? "/api/dashboard/queue?fresh=1" : "/api/dashboard/queue";
-  const response = await get(route, signal);
-  return response.json();
+  const result = await jsonData(api.GET("/api/dashboard/queue", { params: { query: { fresh: input?.fresh } }, signal }));
+  return result.status === "online" ? result : { status: result.status, pending: null, failed: null };
 }
 
 export async function getIntegrationStatus(_input: null, signal: AbortSignal): Promise<IntegrationStatus> {
-  const response = await get("/api/dashboard/integrations", signal);
-  return response.json();
+  return jsonData(api.GET("/api/dashboard/integrations", { signal }));
 }
 
 export async function getPurchaseDetail(id: number, signal: AbortSignal): Promise<PurchaseDetail> {
-  const response = await get(`/api/purchases/${id}`, signal);
-  return response.json();
-}
-
-export async function getDashboardOrders(
-  { beforeId, reference }: { beforeId: number | null; reference: string },
-  signal: AbortSignal,
-): Promise<DashboardOrderPage> {
-  const query = new URLSearchParams();
-  if (beforeId !== null) query.set("beforeId", String(beforeId));
-  if (reference) query.set("reference", reference);
-  const response = await get(`/api/dashboard/orders${query.size ? `?${query}` : ""}`, signal);
-  return response.json();
+  return jsonData(api.GET("/api/purchases/{id}", { params: { path: { id } }, signal }));
 }
 
 export async function getDashboardOrderDetail(id: number, signal: AbortSignal): Promise<DashboardOrderDetail> {
-  const response = await get(`/api/dashboard/orders/${id}`, signal);
-  return response.json();
+  return jsonData(api.GET("/api/dashboard/orders/{id}", {
+    params: { path: { id }, query: { includeTickets: true } },
+    signal,
+  }));
 }
 
 export async function openOrderTicket(id: number, input: OpenOrderTicket): Promise<OrderTicket> {
-  const response = await post(`/api/dashboard/orders/${id}/tickets`, input);
-  return response.json();
+  return jsonData(api.POST("/api/dashboard/orders/{id}/tickets", {
+    params: { ...dashboardOrigin(), path: { id } },
+    body: input,
+  }));
 }
 
 export async function decideOrderTicket(id: number, input: DecideOrderTicket): Promise<OrderTicket> {
-  const response = await post(`/api/dashboard/order-tickets/${id}/decide`, input);
-  return response.json();
+  return jsonData(api.POST("/api/dashboard/order-tickets/{id}/decide", {
+    params: { ...dashboardOrigin(), path: { id } },
+    body: input,
+  }));
 }
 
 export async function logout() {
-  await post("/api/dashboard/logout", {});
+  await api.POST("/api/dashboard/logout", { params: dashboardOrigin(), body: {} });
 }

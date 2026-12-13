@@ -2,10 +2,10 @@
 
 import { useMemo, useState } from "react";
 import { CheckCircleIcon, GearSixIcon, GraphIcon, StackIcon, type Icon } from "@phosphor-icons/react";
-import { useDashboardControls } from "@/features/dashboard/dashboard-shell";
+import { useDashboardControls } from "@/features/dashboard/dashboard-context";
 import { formatCount } from "@/features/purchases/format";
 import { PanelFeedback } from "@/features/purchases/panel-feedback";
-import { useRemoteQuery, type QueryState } from "@/features/purchases/use-remote-query";
+import { useRemoteQuery, type QueryState } from "@/lib/query/use-remote-query";
 import { getIntegrationStatus, getPurchaseQueueStatus, type IntegrationStatus, type PurchaseQueueStatus } from "@/lib/api/client";
 import { APP_TIMEZONE } from "@/lib/config";
 import "./integrations.css";
@@ -108,7 +108,7 @@ function QueuePanel({ queue, onRetry }: { queue: QueryState<PurchaseQueueStatus>
   );
 }
 
-function ProcessingPanel({ activity }: { activity: QueryState<IntegrationStatus> }) {
+function ProcessingPanel({ activity, onRetry }: { activity: QueryState<IntegrationStatus>; onRetry: () => void }) {
   const worker = activity.status === "success" ? activity.data.worker : null;
   const processing = worker?.status === "observed" ? worker.lastProcessing : null;
 
@@ -117,7 +117,7 @@ function ProcessingPanel({ activity }: { activity: QueryState<IntegrationStatus>
       <IntegrationTitle id="processing-title" title="Último processamento" icon={GearSixIcon} />
       {activity.status === "loading" && <p className="integration-note" role="status">Consultando o processamento…</p>}
       {(activity.status === "error" || worker?.status === "unavailable") && (
-        <p className="integration-note" role="status">Não foi possível consultar o processamento.</p>
+        <PanelFeedback message="Não foi possível consultar o processamento." onRetry={onRetry} />
       )}
       {worker?.status === "observed" && (processing ? (
         <div className="processing-result">
@@ -139,12 +139,13 @@ export function IntegrationsWorkspace() {
   );
   const activity = useRemoteQuery("integrations:activity", getIntegrationStatus, null, revisions.integrations + activityRetries, onUnauthorized);
   const queue = useRemoteQuery("queue:status", getPurchaseQueueStatus, queueInput, revisions.queue + queueRetries, onUnauthorized);
+  const retryActivity = () => setActivityRetries((count) => count + 1);
 
   return (
     <div className="integration-grid">
-      <WebhookPanel activity={activity} onRetry={() => setActivityRetries((count) => count + 1)} />
+      <WebhookPanel activity={activity} onRetry={retryActivity} />
       <QueuePanel queue={queue} onRetry={() => setQueueRetries((count) => count + 1)} />
-      <ProcessingPanel activity={activity} />
+      <ProcessingPanel activity={activity} onRetry={retryActivity} />
     </div>
   );
 }

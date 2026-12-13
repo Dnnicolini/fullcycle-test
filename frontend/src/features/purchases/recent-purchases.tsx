@@ -3,7 +3,7 @@ import Link from "next/link";
 import type { SearchResult } from "@/lib/api/client";
 import { formatCents, formatCount, formatDate } from "./format";
 import { PanelFeedback } from "./panel-feedback";
-import type { QueryState } from "./use-remote-query";
+import type { QueryState } from "@/lib/query/use-remote-query";
 
 export function RecentPurchases({ data, onRetry, onViewAll, onSelect }: {
   data: QueryState<SearchResult>;
@@ -14,8 +14,8 @@ export function RecentPurchases({ data, onRetry, onViewAll, onSelect }: {
   return (
     <section className="recent-panel data-panel" aria-labelledby="recent-title">
       <header className="analytics-heading">
-        <h2 id="recent-title">Transações recentes</h2>
-        <Link href="/transacoes" onClick={onViewAll}>Ver todas <ArrowRightIcon size={14} aria-hidden="true" /></Link>
+        <h2 id="recent-title">Pedidos recentes</h2>
+        <Link href="/pedidos" onClick={onViewAll}>Ver todas <ArrowRightIcon size={14} aria-hidden="true" /></Link>
       </header>
       {data.status === "loading" && <PanelFeedback message="Carregando compras recentes…" loading />}
       {data.status === "error" && <PanelFeedback message={data.message} onRetry={onRetry} />}
@@ -30,7 +30,8 @@ export function RecentPurchases({ data, onRetry, onViewAll, onSelect }: {
                       <button
                         type="button"
                         className="recent-reference-button"
-                        onClick={() => onSelect(item.id)}
+                        aria-haspopup="dialog"
+                        onClick={(event) => { event.currentTarget.focus(); onSelect(item.id); }}
                       >
                         {item.reference}
                       </button>

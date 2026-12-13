@@ -13,9 +13,11 @@ const proxiedRoutes = new Set([
   "/api/dashboard/integrations",
   "/api/dashboard/orders",
   "/api/purchases/search",
+  "/api/purchases/operations",
   "/api/purchases/summary",
   "/api/purchases/breakdown",
   "/api/purchases/trend",
+  "/api/purchases/report",
 ]);
 
 const purchaseDetailPattern = /^\/api\/purchases\/[1-9][0-9]*$/;

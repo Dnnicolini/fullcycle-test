@@ -2,7 +2,7 @@ import { QueueIcon } from "@phosphor-icons/react";
 import type { PurchaseQueueStatus } from "@/lib/api/client";
 import { formatCount } from "./format";
 import { PanelFeedback } from "./panel-feedback";
-import type { QueryState } from "./use-remote-query";
+import type { QueryState } from "@/lib/query/use-remote-query";
 
 export function PurchaseQueue({ data, onRetry }: {
   data: QueryState<PurchaseQueueStatus>;
