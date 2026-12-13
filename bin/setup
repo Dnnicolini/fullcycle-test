@@ -62,18 +62,16 @@ secret() {
 }
 
 backend_env() {
+    local key
     secret APP_SECRET 32
-    setting APP_TIMEZONE America/Porto_Velho
     secret POSTGRES_PASSWORD 24
     secret CPF_LOOKUP_KEY 32
     secret QUEUE_ENCRYPTION_KEY 32
     secret PURCHASE_WRITE_TOKEN 32
-    setting RABBITMQ_DEFAULT_USER arctron
     secret RABBITMQ_DEFAULT_PASS 24
-    from_legacy MESSENGER_TRANSPORT_DSN || \
-        printf '%s\n' 'MESSENGER_TRANSPORT_DSN=amqp://${RABBITMQ_DEFAULT_USER}:${RABBITMQ_DEFAULT_PASS}@rabbitmq:5672/%2f'
-    setting DASHBOARD_ORIGIN http://127.0.0.1:3100
-    setting API_DOCS_ENABLED 1
+    for key in APP_TIMEZONE RABBITMQ_DEFAULT_USER MESSENGER_TRANSPORT_DSN DASHBOARD_ORIGIN API_DOCS_ENABLED; do
+        from_legacy "$key" || true
+    done
     setting DASHBOARD_USER operador
     if [[ "$reset_passwords" == true ]]; then
         printf '%s\n' 'DASHBOARD_PASSWORD=operador123' 'DASHBOARD_READER_PASSWORD=leitor123'
@@ -86,9 +84,8 @@ backend_env() {
 }
 
 frontend_env() {
-    setting API_INTERNAL_URL http://127.0.0.1:8180
-    from_legacy NEXT_PUBLIC_APP_TIMEZONE || from_legacy APP_TIMEZONE NEXT_PUBLIC_APP_TIMEZONE || \
-        printf '%s\n' 'NEXT_PUBLIC_APP_TIMEZONE=America/Porto_Velho'
+    from_legacy API_INTERNAL_URL || true
+    from_legacy NEXT_PUBLIC_APP_TIMEZONE || from_legacy APP_TIMEZONE NEXT_PUBLIC_APP_TIMEZONE || true
 }
 
 shop_env() {

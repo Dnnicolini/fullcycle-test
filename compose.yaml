@@ -23,7 +23,7 @@ services:
     hostname: rabbitmq
     restart: unless-stopped
     environment:
-      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:?Execute ./bin/setup}
+      RABBITMQ_DEFAULT_USER: ${RABBITMQ_DEFAULT_USER:-arctron}
       RABBITMQ_DEFAULT_PASS: ${RABBITMQ_DEFAULT_PASS:?Execute ./bin/setup}
     networks: [purchase-messaging]
     volumes:
@@ -53,7 +53,7 @@ services:
         CPF_LOOKUP_PREVIOUS_KEYS: ${CPF_LOOKUP_PREVIOUS_KEYS:-}
         QUEUE_ENCRYPTION_KEY: ${QUEUE_ENCRYPTION_KEY:?Execute ./bin/setup}
         QUEUE_ENCRYPTION_PREVIOUS_KEYS: ${QUEUE_ENCRYPTION_PREVIOUS_KEYS:-}
-        MESSENGER_TRANSPORT_DSN: ${MESSENGER_TRANSPORT_DSN:?Execute ./bin/setup}
+        MESSENGER_TRANSPORT_DSN: ${MESSENGER_TRANSPORT_DSN:-amqp://${RABBITMQ_DEFAULT_USER:-arctron}:${RABBITMQ_DEFAULT_PASS:?Execute ./bin/setup}@rabbitmq:5672/%2f}
       DASHBOARD_ORIGIN: ${DASHBOARD_ORIGIN:-http://127.0.0.1:3100}
       API_DOCS_ENABLED: ${API_DOCS_ENABLED:-1}
       DEMO_SEED_ENABLED: ${DEMO_SEED_ENABLED:-1}
@@ -111,7 +111,7 @@ services:
     build:
       context: ./frontend
       args:
-        NEXT_PUBLIC_APP_TIMEZONE: ${NEXT_PUBLIC_APP_TIMEZONE:-America/Porto_Velho}
+        NEXT_PUBLIC_APP_TIMEZONE: ${NEXT_PUBLIC_APP_TIMEZONE:-${APP_TIMEZONE:-America/Porto_Velho}}
     environment:
       API_INTERNAL_URL: http://api
     ports:
