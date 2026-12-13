@@ -5,6 +5,9 @@ on:
     branches: [main]
   pull_request:
 
+permissions:
+  contents: read
+
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
@@ -107,3 +110,79 @@ jobs:
 
       - name: Testes E2E (Playwright)
         run: npm test
+
+  integration:
+    name: Integração (Docker + WooCommerce + RabbitMQ)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validar sintaxe dos scripts
+        run: |
+          for script in bin/compose bin/setup bin/scenarios infra/woocommerce/provision-shop infra/woocommerce/run-scheduler; do
+            bash -n "$script"
+          done
+          find infra/woocommerce -name '*.php' -type f -print0 | xargs -0 -n 1 php -l
+
+      - name: Preparar o ambiente de demonstração
+        run: ./bin/setup
+
+      - name: Validar sessão, processamento e cancelamento na loja
+        run: |
+          cookie_jar=$(mktemp)
+          trap 'rm -f -- "$cookie_jar"' EXIT
+          dashboard=http://127.0.0.1:3100
+          curl --fail --silent --show-error --cookie-jar "$cookie_jar" "$dashboard/api/dashboard/login" \
+            -H "Origin: $dashboard" -H 'Content-Type: application/json' \
+            --data '{"username":"operador","password":"operador123"}'
+          curl --fail --silent --show-error --cookie "$cookie_jar" "$dashboard/api/dashboard/session"
+
+          output=$(./bin/scenarios homolog woo simple --count 1)
+          printf '%s\n' "$output"
+          reference=$(awk '/HTTP 202/ { for (i = 1; i <= NF; i++) if ($i ~ /^woo:[0-9]+$/) print $i }' <<<"$output")
+          [[ "$reference" =~ ^woo:[1-9][0-9]*$ ]]
+          purchase_id=
+          for attempt in {1..20}; do
+            result=$(curl --fail --silent --show-error --cookie "$cookie_jar" "$dashboard/api/purchases/operations" \
+              -H "Origin: $dashboard" -H 'Content-Type: application/json' \
+              --data "{\"reference\":\"$reference\"}")
+            if purchase_id=$(jq -er --arg reference "$reference" '.items[] | select(.reference == $reference and .origin == "woocommerce" and .status == "confirmed") | .id' <<<"$result"); then
+              break
+            fi
+            sleep 1
+          done
+          if [[ ! "$purchase_id" =~ ^[1-9][0-9]*$ ]]; then
+            printf 'O pedido %s não apareceu no painel.\n' "$reference" >&2
+            exit 1
+          fi
+
+          ticket=$(curl --fail --silent --show-error --cookie "$cookie_jar" "$dashboard/api/dashboard/orders/$purchase_id/tickets" \
+            -H "Origin: $dashboard" -H 'Content-Type: application/json' \
+            --data '{"type":"cancel","reason":"Cancelamento sintético no teste de integração"}')
+          ticket_id=$(jq -er 'select(.status == "open" and .type == "cancel") | .id' <<<"$ticket")
+          [[ "$ticket_id" =~ ^[1-9][0-9]*$ ]]
+          for attempt in 1 2; do
+            decision=$(curl --fail --silent --show-error --cookie "$cookie_jar" "$dashboard/api/dashboard/order-tickets/$ticket_id/decide" \
+              -H "Origin: $dashboard" -H 'Content-Type: application/json' \
+              --data '{"decision":"approve"}')
+            jq -e --argjson ticket "$ticket_id" '.id == $ticket and .status == "approved" and .approvalPending == false' <<<"$decision" >/dev/null
+          done
+
+          ./bin/compose --profile commerce exec -T \
+            -e ARCTRON_TEST_ORDER_ID="${reference#woo:}" -e ARCTRON_TEST_TICKET_ID="$ticket_id" \
+            shop wp --allow-root --url=http://127.0.0.1:8181 eval '
+              $order = wc_get_order((int) getenv("ARCTRON_TEST_ORDER_ID"));
+              $ticket = getenv("ARCTRON_TEST_TICKET_ID");
+              if (!$order || !$order->has_status("cancelled") || (string) $order->get_meta("_arctron_cancellation_ticket") !== $ticket) {
+                  WP_CLI::error("O cancelamento não foi aplicado na loja com o ticket esperado.");
+              }
+              WP_CLI::success("A loja confirmou o cancelamento pelo ticket.");
+            '
+
+      - name: Encerrar a stack descartável
+        if: always()
+        run: |
+          if [[ -f backend/.env && -f frontend/.env && -f infra/woocommerce/.env ]]; then
+            ./bin/compose --profile commerce down --volumes
+          fi
