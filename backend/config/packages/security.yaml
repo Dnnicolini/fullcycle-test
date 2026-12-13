@@ -15,7 +15,7 @@ security:
             custom_authenticators:
                 - App\Security\BearerWriteAuthenticator
         woocommerce_webhook:
-            pattern: '^/api/webhooks/woocommerce$'
+            pattern: '^/api/webhooks/woocommerce(?:/cancellation)?$'
             stateless: true
             provider: integration_identities
             entry_point: App\Security\WooCommerceSignatureAuthenticator
@@ -35,8 +35,8 @@ security:
                 interval: '1 minute'
     access_control:
         - { path: '^/api/purchases$', roles: ROLE_PURCHASE_WRITER }
-        - { path: '^/api/webhooks/woocommerce$', roles: ROLE_WOOCOMMERCE_WEBHOOK }
-        - { path: '^/api/purchases/(search|summary|breakdown|trend)$', roles: ROLE_DASHBOARD_READER }
+        - { path: '^/api/webhooks/woocommerce(?:/cancellation)?$', roles: ROLE_WOOCOMMERCE_WEBHOOK }
+        - { path: '^/api/purchases/(search|operations|summary|breakdown|trend|report)$', roles: ROLE_DASHBOARD_READER }
         - { path: '^/api/purchases/[1-9][0-9]*$', roles: ROLE_DASHBOARD_READER }
         - { path: '^/api/dashboard/(orders/[1-9][0-9]*/tickets|order-tickets/[1-9][0-9]*/decide)$', roles: ROLE_DASHBOARD_ORDER_MANAGER }
         - { path: '^/api/dashboard/orders(?:/[1-9][0-9]*)?$', roles: ROLE_DASHBOARD_READER }

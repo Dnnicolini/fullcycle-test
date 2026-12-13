@@ -11,6 +11,9 @@ use App\Purchases\Application\Pagination;
 use App\Purchases\Application\PurchaseDetail;
 use App\Purchases\Application\PurchaseDetailItem;
 use App\Purchases\Application\PurchaseFilters;
+use App\Purchases\Application\PurchaseOperationRow;
+use App\Purchases\Application\PurchaseOperationsPage;
+use App\Purchases\Application\PurchaseOperationsStatus;
 use App\Purchases\Application\PurchasePage;
 use App\Purchases\Application\PurchaseQueries;
 use App\Purchases\Application\PurchaseRow;
@@ -18,12 +21,15 @@ use App\Purchases\Application\PurchaseSummary;
 use App\Purchases\Application\TrendPeriod;
 use App\Purchases\Application\TrendPoint;
 use App\Purchases\Application\TrendResult;
+use App\Purchases\Application\WooCommerceReference;
+use App\Purchases\Application\WooOrderDetails;
 use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\ParameterType;
 
-final readonly class DbalPurchaseQueries implements PurchaseQueries
+final readonly class DbalPurchaseQueries implements PurchaseQueries, WooOrderDetails
 {
     private const TREND_BUCKETS = 6;
+    private const OPEN_TICKET = "EXISTS (SELECT 1 FROM order_tickets WHERE purchase_id = p.id AND status = 'open')";
 
     public function __construct(
         private Connection $connection,
@@ -39,7 +45,7 @@ final readonly class DbalPurchaseQueries implements PurchaseQueries
 
     public function findWooOrderById(int $id): ?PurchaseDetail
     {
-        return $this->findDetail($id, "reference ~ '^woo:[1-9][0-9]{0,18}$'");
+        return $this->findDetail($id, "reference ~ '".WooCommerceReference::PATTERN."'");
     }
 
     private function findDetail(int $id, string $condition): ?PurchaseDetail
@@ -87,55 +93,130 @@ final readonly class DbalPurchaseQueries implements PurchaseQueries
 
     public function search(PurchaseFilters $filters): PurchasePage
     {
-        [$from, $parameters] = $this->filteredPurchases($filters);
+        $rows = $this->purchasePageRows($filters);
+        [$total, $snapshotMaxId] = self::purchasePageMetadata($rows);
+        $items = [];
+        foreach ($rows as $row) {
+            if ($row['id'] !== null) {
+                $items[] = self::purchaseRow($row);
+            }
+        }
+
+        return new PurchasePage($items, self::pagination($total, $filters), $snapshotMaxId);
+    }
+
+    public function operations(PurchaseFilters $filters, PurchaseOperationsStatus $status): PurchaseOperationsPage
+    {
+        $rows = $this->purchasePageRows($filters, $status);
+        [$total, $snapshotMaxId] = self::purchasePageMetadata($rows);
+        $items = [];
+        foreach ($rows as $row) {
+            if ($row['id'] === null) {
+                continue;
+            }
+
+            $ticketState = match ($row['ticket_status']) {
+                'open' => $row['status'] === 'confirmed'
+                    ? ($row['ticket_type'] === 'refund' ? 'pending_refund' : 'pending_cancel')
+                    : null,
+                'approved' => $row['ticket_type'] === 'refund' ? 'refunded' : 'cancelled',
+                default => null,
+            };
+            $items[] = new PurchaseOperationRow(
+                self::purchaseRow($row),
+                $row['status'] === 'cancelled' ? 'cancelled' : 'confirmed',
+                $row['origin'] === 'woocommerce' ? 'woocommerce' : 'api',
+                $ticketState,
+            );
+        }
+
+        return new PurchaseOperationsPage($items, self::pagination($total, $filters), $snapshotMaxId);
+    }
+
+    /** @return list<array<string, mixed>> */
+    private function purchasePageRows(PurchaseFilters $filters, ?PurchaseOperationsStatus $status = null): array
+    {
+        $conditions = match ($status) {
+            null => ["p.status = 'confirmed'"],
+            PurchaseOperationsStatus::Confirmed => ["p.status = 'confirmed'", 'NOT '.self::OPEN_TICKET],
+            PurchaseOperationsStatus::Review => ["p.status = 'confirmed'", self::OPEN_TICKET],
+            PurchaseOperationsStatus::Closed => ["p.status = 'cancelled'"],
+            PurchaseOperationsStatus::All => [],
+        };
+        [$from, $parameters] = $this->filteredPurchases($filters, $conditions);
+        $operationFields = '';
+        $operationJoin = '';
+        if ($status !== null) {
+            $operationFields = <<<'SQL'
+                , CASE WHEN p.reference ~ :wooReference THEN 'woocommerce' ELSE 'api' END AS origin,
+                    t.status AS ticket_status, t.type AS ticket_type
+                SQL;
+            $parameters['wooReference'] = WooCommerceReference::PATTERN;
+            $operationJoin = <<<'SQL'
+                LEFT JOIN LATERAL (
+                    SELECT status, type
+                    FROM order_tickets
+                    WHERE purchase_id = p.id AND status IN ('open', 'approved')
+                    ORDER BY id DESC
+                    LIMIT 1
+                ) t ON true
+                SQL;
+        }
+
         $sql = <<<SQL
             WITH filtered AS (
-                SELECT p.id, p.reference, p.purchased_at, p.customer_name, p.total_cents, p.discount_cents, p.item_count
+                SELECT p.id, p.reference, p.purchased_at, p.customer_name, p.total_cents, p.discount_cents, p.item_count, p.status
                 $from
             ),
             meta AS (
                 SELECT COUNT(*) AS total_count, MAX(id) AS snapshot_max_id FROM filtered
             ),
             paged AS (
-                SELECT id, reference, purchased_at, customer_name, total_cents, discount_cents, item_count
+                SELECT *
                 FROM filtered
                 ORDER BY purchased_at DESC, id DESC
                 LIMIT :limit OFFSET :offset
             )
-            SELECT m.total_count, m.snapshot_max_id,
-                p.id, p.reference, p.purchased_at, p.customer_name, p.total_cents, p.discount_cents, p.item_count
+            SELECT m.total_count, m.snapshot_max_id, p.*$operationFields
             FROM meta m
             LEFT JOIN paged p ON true
+            $operationJoin
             ORDER BY p.purchased_at DESC NULLS LAST, p.id DESC NULLS LAST
             SQL;
 
-        $rows = $this->connection->fetchAllAssociative(
+        return $this->connection->fetchAllAssociative(
             $sql,
             $parameters + ['limit' => $filters->pageSize, 'offset' => ($filters->page - 1) * $filters->pageSize],
             ['limit' => ParameterType::INTEGER, 'offset' => ParameterType::INTEGER],
         );
+    }
 
-        $total = isset($rows[0]) ? (int) $rows[0]['total_count'] : 0;
-        $snapshotMaxId = isset($rows[0]) ? self::nullableInteger($rows[0]['snapshot_max_id']) : null;
-        $items = [];
-        foreach ($rows as $row) {
-            if ($row['id'] === null) {
-                continue;
-            }
-            $items[] = new PurchaseRow(
-                id: (int) $row['id'],
-                reference: (string) $row['reference'],
-                purchasedAt: (new \DateTimeImmutable((string) $row['purchased_at']))
-                    ->setTimezone(new \DateTimeZone('UTC'))
-                    ->format('Y-m-d\TH:i:s.u\Z'),
-                totalCents: (int) $row['total_cents'],
-                discountCents: (int) $row['discount_cents'],
-                customerName: (string) $row['customer_name'],
-                itemCount: (int) $row['item_count'],
-            );
-        }
+    /**
+     * @param list<array<string, mixed>> $rows
+     * @return array{int, ?int}
+     */
+    private static function purchasePageMetadata(array $rows): array
+    {
+        return [
+            isset($rows[0]) ? (int) $rows[0]['total_count'] : 0,
+            isset($rows[0]) ? self::nullableInteger($rows[0]['snapshot_max_id']) : null,
+        ];
+    }
 
-        return new PurchasePage($items, self::pagination($total, $filters), $snapshotMaxId);
+    /** @param array<string, mixed> $row */
+    private static function purchaseRow(array $row): PurchaseRow
+    {
+        return new PurchaseRow(
+            id: (int) $row['id'],
+            reference: (string) $row['reference'],
+            purchasedAt: (new \DateTimeImmutable((string) $row['purchased_at']))
+                ->setTimezone(new \DateTimeZone('UTC'))
+                ->format('Y-m-d\TH:i:s.u\Z'),
+            totalCents: (int) $row['total_cents'],
+            discountCents: (int) $row['discount_cents'],
+            customerName: (string) $row['customer_name'],
+            itemCount: (int) $row['item_count'],
+        );
     }
 
     public function summary(PurchaseFilters $filters): PurchaseSummary
@@ -340,14 +421,17 @@ final readonly class DbalPurchaseQueries implements PurchaseQueries
         return $buckets;
     }
 
-    /** @return array{string, array<string, int|string>} */
-    private function filteredPurchases(PurchaseFilters $filters): array
+    /**
+     * @param list<string> $conditions
+     * @return array{string, array<string, int|string>}
+     */
+    private function filteredPurchases(PurchaseFilters $filters, array $conditions = ["p.status = 'confirmed'"]): array
     {
-        $conditions = ["p.status = 'confirmed'"];
         $parameters = [];
 
         $terms = [
             'reference' => [$filters->reference, 'p.reference = :reference'],
+            'customerId' => [$filters->customerId, 'p.customer_id = :customerId'],
             'email' => [$filters->customerEmail, 'p.customer_email = :email'],
             'from' => [$filters->dateFrom?->format(DATE_ATOM), 'p.purchased_at >= :from'],
             'to' => [$filters->dateToExclusive?->format(DATE_ATOM), 'p.purchased_at < :to'],
@@ -387,7 +471,9 @@ final readonly class DbalPurchaseQueries implements PurchaseQueries
         if ($filters->customerCpf !== null) {
             $from .= ' INNER JOIN customers c ON c.id = p.customer_id';
         }
-        $from .= ' WHERE '.implode(' AND ', $conditions);
+        if ($conditions !== []) {
+            $from .= ' WHERE '.implode(' AND ', $conditions);
+        }
 
         return [$from, $parameters];
     }

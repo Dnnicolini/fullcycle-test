@@ -14,7 +14,7 @@ final readonly class QueuedPurchaseMessage
     public function __construct(
         public ?string $sealedPurchase,
         string $deliveryId,
-        public string $provider = IntegrationActivity::PROVIDER_WOOCOMMERCE,
+        public string $provider = IntegrationActivityRecorder::PROVIDER_WOOCOMMERCE,
         public string $action = self::ACTION_REGISTER,
         public ?string $reference = null,
         public ?string $correlationId = null,
@@ -25,7 +25,7 @@ final readonly class QueuedPurchaseMessage
     public static function register(
         string $sealedPurchase,
         string $deliveryId,
-        string $provider = IntegrationActivity::PROVIDER_WOOCOMMERCE,
+        string $provider = IntegrationActivityRecorder::PROVIDER_WOOCOMMERCE,
         ?string $correlationId = null,
     ): self {
         return new self($sealedPurchase, $deliveryId, $provider, self::ACTION_REGISTER, null, $correlationId);
@@ -34,7 +34,7 @@ final readonly class QueuedPurchaseMessage
     public static function cancel(
         string $reference,
         string $deliveryId,
-        string $provider = IntegrationActivity::PROVIDER_WOOCOMMERCE,
+        string $provider = IntegrationActivityRecorder::PROVIDER_WOOCOMMERCE,
         ?string $correlationId = null,
     ): self {
         return new self(null, $deliveryId, $provider, self::ACTION_CANCEL, $reference, $correlationId);

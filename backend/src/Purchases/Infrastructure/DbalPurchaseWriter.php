@@ -4,13 +4,15 @@ declare(strict_types=1);
 
 namespace App\Purchases\Infrastructure;
 
+use App\Purchases\Application\PurchaseClosure;
 use App\Purchases\Application\PurchaseInput;
 use App\Purchases\Application\PurchaseItem;
 use App\Purchases\Application\PurchaseResult;
 use App\Purchases\Application\PurchaseWriter;
+use Doctrine\DBAL\ArrayParameterType;
 use Doctrine\DBAL\Connection;
 
-final readonly class DbalPurchaseWriter implements PurchaseWriter
+final readonly class DbalPurchaseWriter implements PurchaseWriter, PurchaseClosure
 {
     public function __construct(private Connection $connection, private CpfLookup $cpfLookup)
     {
@@ -35,22 +37,42 @@ final readonly class DbalPurchaseWriter implements PurchaseWriter
 
     public function cancelByReference(string $reference): bool
     {
-        $affected = $this->connection->executeStatement(
-            "UPDATE purchases SET status = 'cancelled' WHERE reference = ? AND status = 'confirmed'",
-            [$reference],
-        );
+        return $this->connection->transactional(function () use ($reference): bool {
+            $this->lockReference($reference);
+            $affected = $this->connection->executeStatement(
+                "UPDATE purchases SET status = 'cancelled' WHERE reference = ? AND status = 'confirmed'",
+                [$reference],
+            );
+            if ($affected > 0) {
+                return true;
+            }
 
-        return $affected > 0;
+            return $this->connection->executeStatement(
+                <<<'SQL'
+                    INSERT INTO pending_purchase_cancellations (reference)
+                    SELECT :reference
+                    WHERE NOT EXISTS (SELECT 1 FROM purchases WHERE reference = :reference)
+                    ON CONFLICT DO NOTHING
+                    SQL,
+                ['reference' => $reference],
+            ) > 0;
+        });
+    }
+
+    public function closeExisting(int $purchaseId): void
+    {
+        // The ticket workflow holds the purchase row lock and commits this change with the ticket.
+        $this->connection->executeStatement(
+            "UPDATE purchases SET status = 'cancelled' WHERE id = ? AND status = 'confirmed'",
+            [$purchaseId],
+        );
     }
 
     private function insert(PurchaseInput $purchase): PurchaseResult
     {
-        $cpf = $this->cpfLookup->hash($purchase->customerCpf);
-        $this->connection->executeStatement(
-            'INSERT INTO customers (cpf_lookup) VALUES (?) ON CONFLICT (cpf_lookup) DO NOTHING',
-            [$cpf],
-        );
-        $customerId = $this->connection->fetchOne('SELECT id FROM customers WHERE cpf_lookup = ?', [$cpf]);
+        $this->lockReference($purchase->reference);
+        $cancelled = $this->connection->delete('pending_purchase_cancellations', ['reference' => $purchase->reference]) > 0;
+        $customerId = $this->customerId($purchase->customerCpf);
 
         $itemCount = array_sum(array_map(static fn (PurchaseItem $item): int => $item->quantity, $purchase->items));
 
@@ -59,7 +81,7 @@ final readonly class DbalPurchaseWriter implements PurchaseWriter
                 INSERT INTO purchases (
                     reference, purchased_at, customer_id, customer_name, customer_email,
                     total_cents, discount_cents, notes, status, item_count
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'confirmed', ?)
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT (reference) DO NOTHING
                 RETURNING id
                 SQL,
@@ -72,6 +94,7 @@ final readonly class DbalPurchaseWriter implements PurchaseWriter
                 $purchase->totalCents,
                 $purchase->discountCents,
                 $purchase->notes,
+                $cancelled ? 'cancelled' : 'confirmed',
                 $itemCount,
             ],
         );
@@ -110,6 +133,40 @@ final readonly class DbalPurchaseWriter implements PurchaseWriter
         }
 
         return new PurchaseResult((int) $purchaseId, $purchase->reference, true);
+    }
+
+    private function lockReference(string $reference): void
+    {
+        $this->connection->executeQuery('SELECT pg_advisory_xact_lock(hashtextextended(?, 0))', [$reference]);
+    }
+
+    private function customerId(#[\SensitiveParameter] string $normalizedCpf): int
+    {
+        $hashes = $this->cpfLookup->hashes($normalizedCpf);
+        $current = $hashes[0];
+
+        if (count($hashes) > 1) {
+            $previous = $this->connection->fetchAssociative(
+                'SELECT id, cpf_lookup FROM customers WHERE cpf_lookup IN (?) ORDER BY (cpf_lookup = ?) DESC, id LIMIT 1 FOR UPDATE',
+                [$hashes, $current],
+                [ArrayParameterType::STRING],
+            );
+            if ($previous !== false) {
+                $id = (int) $previous['id'];
+                if ($previous['cpf_lookup'] !== $current) {
+                    $this->connection->update('customers', ['cpf_lookup' => $current], ['id' => $id]);
+                }
+
+                return $id;
+            }
+        }
+
+        $this->connection->executeStatement(
+            'INSERT INTO customers (cpf_lookup) VALUES (?) ON CONFLICT (cpf_lookup) DO NOTHING',
+            [$current],
+        );
+
+        return (int) $this->connection->fetchOne('SELECT id FROM customers WHERE cpf_lookup = ?', [$current]);
     }
 
     private static function productKey(string $name): string

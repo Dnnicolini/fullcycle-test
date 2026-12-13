@@ -33,7 +33,7 @@ export interface paths {
         };
         /**
          * Consulta os detalhes de um pedido sincronizado da loja
-         * @description Inclui itens, valores e observações do pedido WooCommerce, mesmo após seu encerramento.
+         * @description Inclui itens, valores e observações do pedido WooCommerce, mesmo após seu encerramento. Use `includeTickets=true` para obter também a situação, o histórico e a permissão de gestão na mesma resposta.
          */
         get: operations["getDashboardOrderDetail"];
         put?: never;
@@ -118,7 +118,7 @@ export interface paths {
         /**
          * Inicia sessão do operador no dashboard
          * @description Autentica o operador via JSON Login do Symfony Security e emite o cookie `arctron_session` (`HttpOnly`, `SameSite=Lax`, `Path=/`).
-         *     Exige cabeçalho `Origin` igual a `DASHBOARD_ORIGIN` e aplica limitação de **5 tentativas por minuto** (`429`).
+         *     Exige cabeçalho `Origin` igual a uma origem configurada do painel e aplica limitação de **5 tentativas por minuto** (`429`).
          */
         post: operations["login"];
         delete?: never;
@@ -274,6 +274,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/purchases/operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Lista compras e pedidos, inclusive encerrados */
+        post: operations["searchPurchaseOperations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/purchases/summary": {
         parameters: {
             query?: never;
@@ -316,6 +333,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/purchases/report": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Obtém os dados para emitir um relatório
+         * @description Consulta compras confirmadas ou agregações do período em uma única leitura. Períodos com mais de 2.000 registros retornam 422.
+         */
+        post: operations["getPurchaseReport"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/purchases/trend": {
         parameters: {
             query?: never;
@@ -331,6 +368,26 @@ export interface paths {
          *     Substitui múltiplas chamadas paralelas ao endpoint `/summary`.
          */
         post: operations["getPurchaseTrend"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/webhooks/woocommerce/cancellation": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Consulta ou abre um ticket de cancelamento solicitado na loja
+         * @description WooCommerce verifica a titularidade do pedido antes de chamar este endpoint interno. A solicitação aguarda decisão no painel.
+         */
+        post: operations["syncCustomerCancellation"];
         delete?: never;
         options?: never;
         head?: never;
@@ -387,6 +444,16 @@ export interface components {
              */
             status: "confirmed" | "cancelled";
             tickets: components["schemas"]["OrderTicket"][];
+        };
+        DashboardOrderDetail: components["schemas"]["PurchaseDetail"] & {
+            management?: {
+                /** @enum {string} */
+                status: "confirmed" | "cancelled";
+                /** @description Tickets do mais recente ao mais antigo. */
+                tickets: components["schemas"]["OrderTicket"][];
+                /** @description Indica se a sessão tem permissão para gerenciar tickets. */
+                canManage: boolean;
+            };
         };
         OpenOrderTicket: {
             /** @enum {string} */
@@ -486,6 +553,8 @@ export interface components {
         PurchaseFilters: {
             /** @description Busca exata pela referência da compra. */
             reference?: string;
+            /** @description Busca exata pelo ID do cliente no agrupamento, inclusive após alterações de nome. */
+            customerId?: number;
             /** @description Trecho do nome do cliente, sem distinção de caixa (indexado via `pg_trgm`). */
             customerName?: string;
             /**
@@ -511,7 +580,7 @@ export interface components {
             page?: number;
             /** @default 20 */
             pageSize?: number;
-            /** @description Limite superior opcional de ID para paginação consistente (snapshot). */
+            /** @description Limite superior opcional de ID. Pedidos cancelados e gravações concorrentes podem alterar páginas posteriores. */
             maxId?: number;
         };
         BreakdownInput: components["schemas"]["PurchaseFilters"] & {
@@ -553,6 +622,18 @@ export interface components {
         };
         PurchasePage: {
             items: components["schemas"]["PurchaseRow"][];
+            pagination: components["schemas"]["Pagination"];
+            snapshotMaxId: number | null;
+        };
+        PurchaseOperationsPage: {
+            items: (components["schemas"]["PurchaseRow"] & {
+                /** @enum {string} */
+                status: "confirmed" | "cancelled";
+                /** @enum {string} */
+                origin: "woocommerce" | "api";
+                /** @enum {string|null} */
+                ticketState: "pending_cancel" | "pending_refund" | "cancelled" | "refunded" | null;
+            })[];
             pagination: components["schemas"]["Pagination"];
             snapshotMaxId: number | null;
         };
@@ -645,7 +726,7 @@ export interface components {
                 "application/json": components["schemas"]["ApiError"];
             };
         };
-        /** @description Cabeçalho `Origin` ausente ou diferente de `DASHBOARD_ORIGIN`. */
+        /** @description Cabeçalho `Origin` ausente ou diferente das origens configuradas para o dashboard. */
         ForbiddenOrigin: {
             headers: {
                 "X-Request-Id": components["headers"]["RequestId"];
@@ -740,7 +821,7 @@ export interface components {
         };
     };
     parameters: {
-        /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+        /** @description Origem exata configurada para o dashboard (proteção CSRF). */
         DashboardOriginHeader: string;
     };
     requestBodies: {
@@ -796,7 +877,10 @@ export interface operations {
     };
     getDashboardOrderDetail: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description Inclui o objeto `management` com a situação do pedido e o histórico de tickets. */
+                includeTickets?: boolean;
+            };
             header?: never;
             path: {
                 /** @description ID interno exibido pela listagem de pedidos. */
@@ -812,19 +896,20 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["PurchaseDetail"];
+                    "application/json": components["schemas"]["DashboardOrderDetail"];
                 };
             };
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["Forbidden"];
             404: components["responses"]["NotFound"];
+            422: components["responses"]["ValidationError"];
         };
     };
     openDashboardOrderTicket: {
         parameters: {
             query?: never;
             header: {
-                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                /** @description Origem exata configurada para o dashboard (proteção CSRF). */
                 Origin: components["parameters"]["DashboardOriginHeader"];
             };
             path: {
@@ -860,7 +945,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                /** @description Origem exata configurada para o dashboard (proteção CSRF). */
                 Origin: components["parameters"]["DashboardOriginHeader"];
             };
             path: {
@@ -944,7 +1029,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                /** @description Origem exata configurada para o dashboard (proteção CSRF). */
                 Origin: components["parameters"]["DashboardOriginHeader"];
             };
             path?: never;
@@ -1010,7 +1095,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                /** @description Origem exata configurada para o dashboard (proteção CSRF). */
                 Origin: components["parameters"]["DashboardOriginHeader"];
             };
             path?: never;
@@ -1280,7 +1365,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                /** @description Origem exata configurada para o dashboard (proteção CSRF). */
                 Origin: components["parameters"]["DashboardOriginHeader"];
             };
             path?: never;
@@ -1326,11 +1411,48 @@ export interface operations {
             422: components["responses"]["ValidationError"];
         };
     };
+    searchPurchaseOperations: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Origem exata configurada para o dashboard (proteção CSRF). */
+                Origin: components["parameters"]["DashboardOriginHeader"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PurchaseFilters"] & {
+                    /**
+                     * @default all
+                     * @enum {string}
+                     */
+                    status?: "all" | "confirmed" | "review" | "closed";
+                };
+            };
+        };
+        responses: {
+            /** @description Página operacional com origem e situação do ticket por compra. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PurchaseOperationsPage"];
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["ForbiddenOrigin"];
+            422: components["responses"]["ValidationError"];
+        };
+    };
     summarizePurchases: {
         parameters: {
             query?: never;
             header: {
-                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                /** @description Origem exata configurada para o dashboard (proteção CSRF). */
                 Origin: components["parameters"]["DashboardOriginHeader"];
             };
             path?: never;
@@ -1369,7 +1491,7 @@ export interface operations {
         parameters: {
             query?: never;
             header: {
-                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                /** @description Origem exata configurada para o dashboard (proteção CSRF). */
                 Origin: components["parameters"]["DashboardOriginHeader"];
             };
             path?: never;
@@ -1417,11 +1539,70 @@ export interface operations {
             422: components["responses"]["ValidationError"];
         };
     };
+    getPurchaseReport: {
+        parameters: {
+            query?: never;
+            header: {
+                /** @description Origem exata configurada para o dashboard (proteção CSRF). */
+                Origin: components["parameters"]["DashboardOriginHeader"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                /**
+                 * @example {
+                 *       "report": "orders",
+                 *       "dateFrom": "2026-12-01",
+                 *       "dateTo": "2026-12-10"
+                 *     }
+                 */
+                "application/json": {
+                    /** @enum {string} */
+                    report: "orders" | "customer" | "product";
+                    /**
+                     * Format: date
+                     * @description Dia inicial inclusivo.
+                     */
+                    dateFrom: string;
+                    /**
+                     * Format: date
+                     * @description Dia final inclusivo.
+                     */
+                    dateTo: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Dados completos do relatório. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        /** @enum {string} */
+                        report: "orders";
+                        items: components["schemas"]["PurchaseRow"][];
+                    } | {
+                        /** @enum {string} */
+                        report: "customer" | "product";
+                        items: components["schemas"]["BreakdownRow"][];
+                    };
+                };
+            };
+            400: components["responses"]["BadRequest"];
+            401: components["responses"]["Unauthorized"];
+            403: components["responses"]["ForbiddenOrigin"];
+            422: components["responses"]["ValidationError"];
+        };
+    };
     getPurchaseTrend: {
         parameters: {
             query?: never;
             header: {
-                /** @description Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF). */
+                /** @description Origem exata configurada para o dashboard (proteção CSRF). */
                 Origin: components["parameters"]["DashboardOriginHeader"];
             };
             path?: never;
@@ -1496,6 +1677,48 @@ export interface operations {
             401: components["responses"]["Unauthorized"];
             403: components["responses"]["ForbiddenOrigin"];
             422: components["responses"]["ValidationError"];
+        };
+    };
+    syncCustomerCancellation: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": {
+                    /** @description ID do pedido no WooCommerce. */
+                    orderId: number;
+                    /** @enum {string} */
+                    operation: "view" | "request";
+                    /** @description Obrigatório ao solicitar cancelamento. */
+                    reason?: string;
+                };
+            };
+        };
+        responses: {
+            /** @description Identificador e status do ticket. Sem ticket de cancelamento, o campo é nulo. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        ticket: {
+                            id: number;
+                            /** @enum {string} */
+                            status: "open" | "approved" | "rejected";
+                        } | null;
+                    };
+                };
+            };
+            401: components["responses"]["Unauthorized"];
+            404: components["responses"]["NotFound"];
+            409: components["responses"]["Error"];
+            422: components["responses"]["ValidationError"];
+            429: components["responses"]["TooManyRequests"];
         };
     };
     receiveWooCommerceOrder: {

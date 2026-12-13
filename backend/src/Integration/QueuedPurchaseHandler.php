@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace App\Integration;
 
+use App\Integration\WooCommerce\WooCommercePurchaseMessage;
 use App\Observability\CorrelationContext;
 use App\Purchases\Application\CancelPurchase;
 use App\Purchases\Application\InputProblem;
@@ -23,7 +24,7 @@ final readonly class QueuedPurchaseHandler
         private PurchaseCipher $cipher,
         private RegisterPurchase $registerPurchase,
         private CancelPurchase $cancelPurchase,
-        private IntegrationActivity $activity,
+        private IntegrationActivityRecorder $activity,
         private CorrelationContext $correlation,
         private LoggerInterface $logger,
     ) {
@@ -48,6 +49,12 @@ final readonly class QueuedPurchaseHandler
         } finally {
             $this->correlation->reset();
         }
+    }
+
+    #[AsMessageHandler(fromTransport: 'purchase_events')]
+    public function registerLegacy(WooCommercePurchaseMessage $message): void
+    {
+        $this(QueuedPurchaseMessage::register($message->sealedPurchase, $message->deliveryId));
     }
 
     private function handleRegister(QueuedPurchaseMessage $message): void
@@ -117,7 +124,7 @@ final readonly class QueuedPurchaseHandler
         $this->logger->info('integration_purchase_cancel_processed', [
             'provider' => $message->provider,
             'deliveryId' => $message->deliveryId,
-            'result' => $cancelled ? 'cancelled' : 'not_found_or_already_cancelled',
+            'result' => $cancelled ? 'cancelled' : 'already_cancelled',
         ]);
     }
 }

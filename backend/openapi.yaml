@@ -17,7 +17,7 @@ info:
       - CPF nunca é armazenado em texto claro na base analítica (apenas blind index HMAC-SHA256) e nem CPF nem e-mail são retornados nas respostas.
       - Respostas com dados incluem `Cache-Control: no-store, private` e `X-Content-Type-Options: nosniff`.
       - Consultas com filtros pessoais registram trilha de auditoria (`audit_logs`) contendo apenas ator, ação, nomes dos campos consultados e `correlationId`.
-      - Rotas `POST` autenticadas por sessão exigem o cabeçalho `Origin` exatamente igual a `DASHBOARD_ORIGIN`.
+      - Rotas `POST` protegidas por sessão exigem o cabeçalho `Origin` exatamente igual a `DASHBOARD_ORIGIN`.
   contact:
     name: Engenharia Arctron
 servers:
@@ -71,7 +71,7 @@ paths:
       tags: [Pedidos e Tickets]
       operationId: getDashboardOrderDetail
       summary: Consulta os detalhes de um pedido sincronizado da loja
-      description: Inclui itens, valores e observações do pedido WooCommerce, mesmo após seu encerramento.
+      description: Inclui itens, valores e observações do pedido WooCommerce, mesmo após seu encerramento. Use `includeTickets=true` para obter também a situação, o histórico e a permissão de gestão na mesma resposta.
       security: [{DashboardSession: []}]
       parameters:
         - name: id
@@ -79,15 +79,20 @@ paths:
           required: true
           description: ID interno exibido pela listagem de pedidos.
           schema: {type: integer, format: int64, minimum: 1}
+        - name: includeTickets
+          in: query
+          description: Inclui o objeto `management` com a situação do pedido e o histórico de tickets.
+          schema: {type: boolean, default: false}
       responses:
         '200':
           description: Detalhes do pedido WooCommerce.
           content:
             application/json:
-              schema: {$ref: '#/components/schemas/PurchaseDetail'}
+              schema: {$ref: '#/components/schemas/DashboardOrderDetail'}
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/Forbidden'}
         '404': {$ref: '#/components/responses/NotFound'}
+        '422': {$ref: '#/components/responses/ValidationError'}
   /api/dashboard/orders/{id}/tickets:
     post:
       tags: [Pedidos e Tickets]
@@ -192,7 +197,7 @@ paths:
       summary: Inicia sessão do operador no dashboard
       description: |
         Autentica o operador via JSON Login do Symfony Security e emite o cookie `arctron_session` (`HttpOnly`, `SameSite=Lax`, `Path=/`).
-        Exige cabeçalho `Origin` igual a `DASHBOARD_ORIGIN` e aplica limitação de **5 tentativas por minuto** (`429`).
+        Exige cabeçalho `Origin` igual a uma origem configurada do painel e aplica limitação de **5 tentativas por minuto** (`429`).
       parameters:
         - $ref: '#/components/parameters/DashboardOriginHeader'
       requestBody:
@@ -517,6 +522,35 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenOrigin'}
         '422': {$ref: '#/components/responses/ValidationError'}
 
+  /api/purchases/operations:
+    post:
+      tags: [Pedidos e Tickets]
+      operationId: searchPurchaseOperations
+      summary: Lista compras e pedidos, inclusive encerrados
+      security: [{DashboardSession: []}]
+      parameters:
+        - $ref: '#/components/parameters/DashboardOriginHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              allOf:
+                - $ref: '#/components/schemas/PurchaseFilters'
+                - type: object
+                  properties:
+                    status: {type: string, enum: [all, confirmed, review, closed], default: all}
+      responses:
+        '200':
+          description: Página operacional com origem e situação do ticket por compra.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/PurchaseOperationsPage'}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/ForbiddenOrigin'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+
   /api/purchases/summary:
     post:
       tags: [Compras — Consultas e Análises]
@@ -599,6 +633,49 @@ paths:
         '403': {$ref: '#/components/responses/ForbiddenOrigin'}
         '422': {$ref: '#/components/responses/ValidationError'}
 
+  /api/purchases/report:
+    post:
+      tags: [Compras — Consultas e Análises]
+      operationId: getPurchaseReport
+      summary: Obtém os dados para emitir um relatório
+      description: Consulta compras confirmadas ou agregações do período em uma única leitura. Períodos com mais de 2.000 registros retornam 422.
+      security: [{DashboardSession: []}]
+      parameters:
+        - $ref: '#/components/parameters/DashboardOriginHeader'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [report, dateFrom, dateTo]
+              properties:
+                report: {type: string, enum: [orders, customer, product]}
+                dateFrom: {type: string, format: date, description: Dia inicial inclusivo.}
+                dateTo: {type: string, format: date, description: Dia final inclusivo.}
+            example: {report: orders, dateFrom: '2026-12-01', dateTo: '2026-12-10'}
+      responses:
+        '200':
+          description: Dados completos do relatório.
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - type: object
+                    required: [report, items]
+                    properties:
+                      report: {type: string, enum: [orders]}
+                      items: {type: array, maxItems: 2000, items: {$ref: '#/components/schemas/PurchaseRow'}}
+                  - type: object
+                    required: [report, items]
+                    properties:
+                      report: {type: string, enum: [customer, product]}
+                      items: {type: array, maxItems: 2000, items: {$ref: '#/components/schemas/BreakdownRow'}}
+        '400': {$ref: '#/components/responses/BadRequest'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/ForbiddenOrigin'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+
   /api/purchases/trend:
     post:
       tags: [Compras — Consultas e Análises]
@@ -639,6 +716,45 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/ForbiddenOrigin'}
         '422': {$ref: '#/components/responses/ValidationError'}
+
+  /api/webhooks/woocommerce/cancellation:
+    post:
+      tags: [Pedidos e Tickets]
+      operationId: syncCustomerCancellation
+      summary: Consulta ou abre um ticket de cancelamento solicitado na loja
+      description: WooCommerce verifica a titularidade do pedido antes de chamar este endpoint interno. A solicitação aguarda decisão no painel.
+      security: [{WooCommerceSignature: []}]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [orderId, operation]
+              properties:
+                orderId: {type: integer, minimum: 1, description: ID do pedido no WooCommerce.}
+                operation: {type: string, enum: [view, request]}
+                reason: {type: string, minLength: 1, maxLength: 500, description: Obrigatório ao solicitar cancelamento.}
+      responses:
+        '200':
+          description: Identificador e status do ticket. Sem ticket de cancelamento, o campo é nulo.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [ticket]
+                properties:
+                  ticket:
+                    type: [object, 'null']
+                    required: [id, status]
+                    properties:
+                      id: {type: integer, minimum: 1}
+                      status: {type: string, enum: [open, approved, rejected]}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '404': {$ref: '#/components/responses/NotFound'}
+        '409': {$ref: '#/components/responses/Error'}
+        '422': {$ref: '#/components/responses/ValidationError'}
+        '429': {$ref: '#/components/responses/TooManyRequests'}
 
   /api/webhooks/woocommerce:
     post:
@@ -752,7 +868,7 @@ components:
       name: Origin
       in: header
       required: true
-      description: Origem exata do dashboard configurada em `DASHBOARD_ORIGIN` (proteção CSRF).
+      description: Origem exata configurada para o dashboard (proteção CSRF).
       schema:
         type: string
         example: http://127.0.0.1:3100
@@ -803,7 +919,7 @@ components:
           schema: {$ref: '#/components/schemas/ApiError'}
           example: {message: Acesso não autorizado.}
     ForbiddenOrigin:
-      description: Cabeçalho `Origin` ausente ou diferente de `DASHBOARD_ORIGIN`.
+      description: Cabeçalho `Origin` ausente ou diferente das origens configuradas para o dashboard.
       headers:
         X-Request-Id: {$ref: '#/components/headers/RequestId'}
       content:
@@ -878,6 +994,23 @@ components:
         tickets:
           type: array
           items: {$ref: '#/components/schemas/OrderTicket'}
+    DashboardOrderDetail:
+      allOf:
+        - $ref: '#/components/schemas/PurchaseDetail'
+        - type: object
+          properties:
+            management:
+              type: object
+              required: [status, tickets, canManage]
+              properties:
+                status: {type: string, enum: [confirmed, cancelled]}
+                tickets:
+                  type: array
+                  description: Tickets do mais recente ao mais antigo.
+                  items: {$ref: '#/components/schemas/OrderTicket'}
+                canManage:
+                  type: boolean
+                  description: Indica se a sessão tem permissão para gerenciar tickets.
     OpenOrderTicket:
       type: object
       required: [type, reason]
@@ -985,6 +1118,7 @@ components:
       type: object
       properties:
         reference: {type: string, description: Busca exata pela referência da compra.}
+        customerId: {type: integer, minimum: 1, description: 'Busca exata pelo ID do cliente no agrupamento, inclusive após alterações de nome.'}
         customerName: {type: string, description: 'Trecho do nome do cliente, sem distinção de caixa (indexado via `pg_trgm`).'}
         customerEmail: {type: string, format: email, description: Busca exata pelo e-mail do cliente.}
         customerCpf: {type: string, description: Busca exata por CPF (convertido em HMAC-SHA256 antes da consulta).}
@@ -994,7 +1128,7 @@ components:
         maxTotalCents: {$ref: '#/components/schemas/InputMoneyCents'}
         page: {type: integer, minimum: 1, maximum: 1000000, default: 1}
         pageSize: {type: integer, minimum: 1, maximum: 100, default: 20}
-        maxId: {type: integer, minimum: 1, description: Limite superior opcional de ID para paginação consistente (snapshot).}
+        maxId: {type: integer, minimum: 1, description: 'Limite superior opcional de ID. Pedidos cancelados e gravações concorrentes podem alterar páginas posteriores.'}
     BreakdownInput:
       allOf:
         - $ref: '#/components/schemas/PurchaseFilters'
@@ -1052,6 +1186,23 @@ components:
         items:
           type: array
           items: {$ref: '#/components/schemas/PurchaseRow'}
+        pagination: {$ref: '#/components/schemas/Pagination'}
+        snapshotMaxId: {type: [integer, 'null'], minimum: 1}
+    PurchaseOperationsPage:
+      type: object
+      required: [items, pagination, snapshotMaxId]
+      properties:
+        items:
+          type: array
+          items:
+            allOf:
+              - $ref: '#/components/schemas/PurchaseRow'
+              - type: object
+                required: [status, origin, ticketState]
+                properties:
+                  status: {type: string, enum: [confirmed, cancelled]}
+                  origin: {type: string, enum: [woocommerce, api]}
+                  ticketState: {type: [string, 'null'], enum: [pending_cancel, pending_refund, cancelled, refunded, null]}
         pagination: {$ref: '#/components/schemas/Pagination'}
         snapshotMaxId: {type: [integer, 'null'], minimum: 1}
     PurchaseSummary:

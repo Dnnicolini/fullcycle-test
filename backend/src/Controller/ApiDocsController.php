@@ -46,13 +46,15 @@ final readonly class ApiDocsController
             </head>
             <body>
               <header class="arctron-docs-bar">
-                <strong>Arctron API — Documentação Interativa (OpenAPI 3.1)</strong>
+                  <strong>Arctron API · Documentação REST</strong>
                 <nav class="arctron-docs-links" aria-label="Downloads do contrato">
                   <a href="/api/openapi.yaml">openapi.yaml</a>
                   <a href="/api/openapi.json">openapi.json</a>
                 </nav>
               </header>
-              <div id="swagger-ui"></div>
+              <main id="swagger-ui" aria-label="Documentação OpenAPI 3.1">
+                <noscript>Ative o JavaScript para usar o Swagger ou use os links para baixar o contrato.</noscript>
+              </main>
               <script src="https://unpkg.com/swagger-ui-dist@5/swagger-ui-bundle.js" crossorigin></script>
               <script>
                 window.addEventListener('load', function () {
@@ -64,8 +66,8 @@ final readonly class ApiDocsController
                     filter: true,
                     docExpansion: 'list',
                     defaultModelsExpandDepth: 1,
-                    persistAuthorization: true,
-                    tryItOutEnabled: true,
+                    persistAuthorization: false,
+                    tryItOutEnabled: false,
                     withCredentials: true
                   });
                 });

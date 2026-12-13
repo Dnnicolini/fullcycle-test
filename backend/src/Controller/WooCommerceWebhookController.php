@@ -5,13 +5,10 @@ declare(strict_types=1);
 namespace App\Controller;
 
 use App\Http\ApiRequest;
-use App\Integration\IntegrationActivity;
-use App\Integration\PurchaseCipher;
+use App\Integration\IntegrationActivityRecorder;
 use App\Integration\QueuedPurchaseMessage;
-use App\Integration\WooCommerce\WooCommerceOrderMapper;
-use App\Observability\CorrelationContext;
+use App\Integration\WooCommerce\WooCommerceEventMapper;
 use App\Purchases\Application\InputProblem;
-use App\Purchases\Application\InputRules;
 use Psr\Log\LoggerInterface;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpFoundation\Response;
@@ -23,15 +20,10 @@ use Symfony\Component\Routing\Attribute\Route;
 
 final readonly class WooCommerceWebhookController
 {
-    private const ACCEPTED_STATUSES = ['processing', 'completed'];
-    private const CANCELLED_STATUSES = ['cancelled', 'refunded'];
-
     public function __construct(
         private MessageBusInterface $bus,
-        private WooCommerceOrderMapper $mapper,
-        private PurchaseCipher $cipher,
-        private IntegrationActivity $activity,
-        private CorrelationContext $correlation,
+        private WooCommerceEventMapper $events,
+        private IntegrationActivityRecorder $activity,
         private LoggerInterface $logger,
     ) {
     }
@@ -47,13 +39,7 @@ final readonly class WooCommerceWebhookController
                 throw InputProblem::field('topic', 'Evento de pedido não reconhecido.');
             }
 
-            $order = ApiRequest::object($request);
-            $status = $order['status'] ?? null;
-            if (!is_string($status) || $status === '') {
-                throw InputProblem::field('status', 'Informe a situação do pedido.');
-            }
-
-            $message = $this->buildMessage($order, $status, $deliveryId);
+            $message = $this->events->map(ApiRequest::object($request), $deliveryId);
         } catch (BadRequestHttpException|InputProblem $error) {
             $this->activity->recordDelivery('invalid_order', $occurredAt);
             $this->logger->warning('woocommerce_delivery_invalid_order', ['deliveryId' => $deliveryId]);
@@ -82,33 +68,5 @@ final readonly class WooCommerceWebhookController
         ]);
 
         return new Response(status: Response::HTTP_ACCEPTED);
-    }
-
-    /** @param array<string, mixed> $order */
-    private function buildMessage(array $order, string $status, string $deliveryId): ?QueuedPurchaseMessage
-    {
-        if (in_array($status, self::ACCEPTED_STATUSES, true)) {
-            $purchase = $this->mapper->map($order);
-
-            return QueuedPurchaseMessage::register(
-                $this->cipher->seal($purchase),
-                $deliveryId,
-                IntegrationActivity::PROVIDER_WOOCOMMERCE,
-                $this->correlation->get(),
-            );
-        }
-
-        if (in_array($status, self::CANCELLED_STATUSES, true)) {
-            $orderId = InputRules::integer($order['id'] ?? null, 'id', 1, PHP_INT_MAX);
-
-            return QueuedPurchaseMessage::cancel(
-                'woo:'.$orderId,
-                $deliveryId,
-                IntegrationActivity::PROVIDER_WOOCOMMERCE,
-                $this->correlation->get(),
-            );
-        }
-
-        return null;
     }
 }

@@ -12,7 +12,7 @@ final readonly class RegisterPurchase
 
     public function execute(PurchaseInput $purchase, PurchaseOrigin $origin = PurchaseOrigin::RestApi): PurchaseResult
     {
-        if ($origin === PurchaseOrigin::RestApi && str_starts_with(strtolower($purchase->reference), 'woo:')) {
+        if ($origin === PurchaseOrigin::RestApi && WooCommerceReference::hasReservedPrefix($purchase->reference)) {
             throw InputProblem::field('reference', 'Escolha uma referência sem o prefixo reservado woo:.');
         }
 

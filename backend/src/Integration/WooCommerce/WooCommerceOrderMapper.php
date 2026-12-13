@@ -7,6 +7,7 @@ namespace App\Integration\WooCommerce;
 use App\Purchases\Application\InputProblem;
 use App\Purchases\Application\InputRules;
 use App\Purchases\Application\PurchaseInput;
+use App\Purchases\Application\WooCommerceReference;
 
 final class WooCommerceOrderMapper
 {
@@ -57,7 +58,7 @@ final class WooCommerceOrderMapper
         }
 
         return PurchaseInput::fromPayload([
-            'reference' => 'woo:'.$orderId,
+            'reference' => WooCommerceReference::fromOrderId($orderId),
             'purchasedAt' => $createdAt,
             'totalCents' => self::cents($order['total'] ?? null, 'total'),
             'discountCents' => self::cents($order['discount_total'] ?? null, 'discount_total'),

@@ -7,10 +7,29 @@ namespace App\Tests\Unit;
 use App\Integration\WooCommerce\WooCommerceOrderMapper;
 use App\Purchases\Application\InputProblem;
 use App\Purchases\Application\PurchaseFilters;
+use App\Purchases\Application\WooCommerceReference;
 use PHPUnit\Framework\TestCase;
 
 final class WooCommerceAndFiltersTest extends TestCase
 {
+    public function testWooCommerceReferenceSeparatesReservedReferencesFromValidOrderIds(): void
+    {
+        self::assertSame('woo:1', WooCommerceReference::fromOrderId(1));
+        self::assertSame(PHP_INT_MAX, WooCommerceReference::orderId(WooCommerceReference::fromOrderId(PHP_INT_MAX)));
+        self::assertFalse(WooCommerceReference::hasReservedPrefix('loja:5'));
+
+        foreach (['woo:0', 'woo:01', 'Woo:1', "woo:5\n", 'woo:9223372036854775808', 'woo:externa'] as $reference) {
+            self::assertTrue(WooCommerceReference::hasReservedPrefix($reference));
+            self::assertNull(WooCommerceReference::orderId($reference));
+        }
+    }
+
+    public function testWooCommerceReferenceRequiresAPositiveOrderId(): void
+    {
+        $this->expectException(\InvalidArgumentException::class);
+        WooCommerceReference::fromOrderId(0);
+    }
+
     public function testMapperPreservesExactSubtotalWhenUnitPriceRounds(): void
     {
         $mapper = new WooCommerceOrderMapper();

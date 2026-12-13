@@ -23,9 +23,11 @@ final readonly class ApiEvents
         '/api/dashboard/login',
         '/api/dashboard/logout',
         '/api/purchases/search',
+        '/api/purchases/operations',
         '/api/purchases/summary',
         '/api/purchases/breakdown',
         '/api/purchases/trend',
+        '/api/purchases/report',
     ];
 
     public function __construct(
@@ -50,10 +52,11 @@ final readonly class ApiEvents
             return;
         }
 
+        $origin = $request->headers->get('Origin');
         if (
             (in_array($path, self::SESSION_POST_PATHS, true)
                 || preg_match('#^/api/dashboard/(?:orders/[1-9][0-9]*/tickets|order-tickets/[1-9][0-9]*/decide)$#D', $path) === 1)
-            && $request->headers->get('Origin') !== $this->dashboardOrigin
+            && $origin !== $this->dashboardOrigin
         ) {
             $event->setResponse(new JsonResponse(['message' => 'Origem não autorizada.'], 403));
 

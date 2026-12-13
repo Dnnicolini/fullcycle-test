@@ -53,6 +53,9 @@ services:
             $enableOperatorOrderManagement: '%env(bool:DASHBOARD_ENABLE_ORDER_MANAGEMENT)%'
 
     App\Orders\OrderTickets: ~
+    App\Orders\OrderTicketQueries: '@App\Orders\Infrastructure\DbalOrderTickets'
+    App\Orders\OrderTicketStore: '@App\Orders\Infrastructure\DbalOrderTickets'
+    App\Orders\Infrastructure\DbalOrderTickets: ~
     App\Orders\OrderActionGateway: '@App\Orders\WooOrderActionGateway'
     App\Orders\WooOrderActionGateway:
         arguments:
@@ -80,7 +83,9 @@ services:
     App\Purchases\Application\RegisterPurchase: ~
     App\Purchases\Application\CancelPurchase: ~
     App\Purchases\Application\PurchaseWriter: '@App\Purchases\Infrastructure\DbalPurchaseWriter'
+    App\Purchases\Application\PurchaseClosure: '@App\Purchases\Infrastructure\DbalPurchaseWriter'
     App\Purchases\Application\PurchaseQueries: '@App\Purchases\Infrastructure\DbalPurchaseQueries'
+    App\Purchases\Application\WooOrderDetails: '@App\Purchases\Infrastructure\DbalPurchaseQueries'
     App\Purchases\Application\AuditLogger: '@App\Purchases\Infrastructure\DbalAuditLogger'
     App\Purchases\Infrastructure\DbalPurchaseWriter: ~
     App\Purchases\Infrastructure\DbalAuditLogger: ~
@@ -93,6 +98,8 @@ services:
             $previousKeys: '%env(CPF_LOOKUP_PREVIOUS_KEYS)%'
 
     App\Integration\IntegrationActivity: ~
+    App\Integration\IntegrationActivityReader: '@App\Integration\IntegrationActivity'
+    App\Integration\IntegrationActivityRecorder: '@App\Integration\IntegrationActivity'
     App\Integration\QueuedPurchaseHandler: ~
     App\Integration\PurchaseCipher:
         arguments:
@@ -100,6 +107,7 @@ services:
             $previousKeys: '%env(QUEUE_ENCRYPTION_PREVIOUS_KEYS)%'
             $legacyAppSecret: '%env(APP_SECRET)%'
     App\Integration\WooCommerce\WooCommerceOrderMapper: ~
+    App\Integration\WooCommerce\WooCommerceEventMapper: ~
 
     App\Controller\ApiDocsController:
         arguments:
@@ -110,7 +118,8 @@ services:
         arguments:
             $timezone: '%app.timezone%'
 
-    App\Controller\DashboardQueueController:
+    App\Integration\QueueStatusReader: '@App\Integration\Infrastructure\MessengerQueueStatus'
+    App\Integration\Infrastructure\MessengerQueueStatus:
         arguments:
             $purchases: '@messenger.transport.purchase_events'
             $failures: '@messenger.transport.failed_purchase_events'

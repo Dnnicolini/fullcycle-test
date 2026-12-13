@@ -5,10 +5,15 @@ declare(strict_types=1);
 namespace App\Tests;
 
 use App\Command\SeedUsersCommand;
+use App\Orders\Infrastructure\DbalOrderTickets;
 use App\Orders\OrderActionConflict;
 use App\Orders\OrderActionGateway;
 use App\Orders\OrderActionUnavailable;
+use App\Orders\OrderTicketAction;
+use App\Orders\OrderTicketDecision;
 use App\Orders\OrderTickets;
+use App\Orders\OrderTicketStatus;
+use App\Purchases\Application\PurchaseClosure;
 use Doctrine\DBAL\Connection;
 use Symfony\Bundle\FrameworkBundle\KernelBrowser;
 use Symfony\Bundle\FrameworkBundle\Test\WebTestCase;
@@ -105,6 +110,13 @@ final class OrderTicketsTest extends WebTestCase
         self::assertSame('open', $ticket['status']);
         self::assertFalse($ticket['approvalPending']);
         self::assertNull($ticket['resolvedAt']);
+        $this->browser->request('GET', '/api/dashboard/orders/'.$this->wooPurchase.'?includeTickets=true');
+        self::assertResponseIsSuccessful();
+        self::assertSame([
+            'status' => 'confirmed',
+            'tickets' => [$ticket],
+            'canManage' => true,
+        ], $this->json()['management']);
         $ticketUrl = '/api/dashboard/order-tickets/'.$ticket['id'].'/decide';
         $this->post($ticketUrl, ['decision' => 'reject']);
         self::assertResponseStatusCodeSame(422);
@@ -126,7 +138,7 @@ final class OrderTicketsTest extends WebTestCase
             CROSS JOIN customers customer
             SQL);
 
-        $orders = new OrderTickets($this->database, $this->createStub(OrderActionGateway::class));
+        $orders = new DbalOrderTickets($this->database);
         $latest = $orders->list(null);
         self::assertCount(25, $latest['items']);
         self::assertSame('woo:125', $latest['items'][0]['reference']);
@@ -136,6 +148,47 @@ final class OrderTicketsTest extends WebTestCase
         $older = $orders->list($latest['nextBeforeId']);
         self::assertSame(['woo:100', 'woo:51'], array_column($older['items'], 'reference'));
         self::assertNull($older['nextBeforeId']);
+    }
+
+    public function testCustomerCancellationUsesTheSameTicketAndReportsItsDecision(): void
+    {
+        $send = function (array $payload, bool $signed = true): void {
+            $body = json_encode($payload, JSON_THROW_ON_ERROR);
+            $this->browser->request('POST', '/api/webhooks/woocommerce/cancellation', server: [
+                'CONTENT_TYPE' => 'application/json',
+                'HTTP_X_WC_WEBHOOK_SIGNATURE' => $signed
+                    ? base64_encode(hash_hmac('sha256', $body, $_SERVER['WOOCOMMERCE_WEBHOOK_SECRET'], true))
+                    : '',
+            ], content: $body);
+        };
+
+        $request = ['orderId' => 51, 'operation' => 'request', 'reason' => 'Comprei em duplicidade'];
+        $view = ['orderId' => 51, 'operation' => 'view'];
+        $send($request, false);
+        self::assertResponseStatusCodeSame(401);
+        $send($view);
+        self::assertResponseIsSuccessful();
+        self::assertSame(['ticket' => null], $this->json());
+        $send(['orderId' => 999, 'operation' => 'view']);
+        self::assertResponseStatusCodeSame(404);
+        $send($request);
+        self::assertResponseIsSuccessful();
+        $ticket = $this->json()['ticket'];
+        self::assertSame(['id', 'status'], array_keys($ticket));
+        self::assertSame('open', $ticket['status']);
+        $send($request);
+        self::assertSame(['ticket' => $ticket], $this->json());
+        self::assertSame(1, (int) $this->database->fetchOne('SELECT COUNT(*) FROM order_tickets'));
+
+        $this->seedUsers(true);
+        $this->post('/api/dashboard/login', ['username' => self::OPERATOR, 'password' => self::OPERATOR_PASSWORD]);
+        self::assertResponseStatusCodeSame(204);
+        $this->browser->request('GET', '/api/dashboard/orders?reference=woo:51');
+        self::assertSame('Cliente da loja', $this->json()['items'][0]['tickets'][0]['createdBy']);
+        $this->post('/api/dashboard/order-tickets/'.$ticket['id'].'/decide', ['decision' => 'reject', 'note' => 'Pedido mantido após atendimento']);
+        self::assertResponseIsSuccessful();
+        $send($view);
+        self::assertSame(['ticket' => ['id' => $ticket['id'], 'status' => 'rejected']], $this->json());
     }
 
     public function testReaderCanViewWooOrderDetailAfterCancellation(): void
@@ -163,6 +216,8 @@ final class OrderTicketsTest extends WebTestCase
         $url = '/api/dashboard/orders/'.$this->wooPurchase;
         $this->browser->request('GET', $url);
         self::assertResponseStatusCodeSame(401);
+        $this->browser->request('GET', $url.'?includeTickets=true');
+        self::assertResponseStatusCodeSame(401);
         $this->post('/api/dashboard/login', ['username' => 'leitor', 'password' => self::READER_PASSWORD]);
         self::assertResponseStatusCodeSame(204);
 
@@ -181,8 +236,26 @@ final class OrderTicketsTest extends WebTestCase
             'items' => [['name' => 'Cabo de teste', 'quantity' => 2, 'unitPriceCents' => 1000, 'subtotalCents' => 2000]],
         ], $detail);
 
+        $this->browser->request('GET', $url.'?includeTickets=true');
+        self::assertResponseIsSuccessful();
+        self::assertSame($detail + ['management' => [
+            'status' => 'confirmed',
+            'tickets' => [],
+            'canManage' => false,
+        ]], $this->json());
+
+        $this->browser->request('GET', $url.'?includeTickets=false');
+        self::assertResponseIsSuccessful();
+        self::assertSame($detail, $this->json());
+
+        $this->browser->request('GET', $url.'?includeTickets[]=true');
+        self::assertResponseStatusCodeSame(422);
+        self::assertArrayHasKey('includeTickets', $this->json()['errors']);
+
         $manualPurchase = (int) $this->database->fetchOne("SELECT id FROM purchases WHERE reference = 'manual-52'");
         $this->browser->request('GET', '/api/dashboard/orders/'.$manualPurchase);
+        self::assertResponseStatusCodeSame(404);
+        $this->browser->request('GET', '/api/dashboard/orders/'.$manualPurchase.'?includeTickets=true');
         self::assertResponseStatusCodeSame(404);
         $this->browser->request('GET', '/api/dashboard/orders/999999');
         self::assertResponseStatusCodeSame(404);
@@ -191,8 +264,61 @@ final class OrderTicketsTest extends WebTestCase
         $this->browser->request('GET', $url);
         self::assertResponseIsSuccessful();
         self::assertSame($detail, $this->json());
+        $this->browser->request('GET', $url.'?includeTickets=true');
+        self::assertResponseIsSuccessful();
+        self::assertSame($detail + ['management' => [
+            'status' => 'cancelled',
+            'tickets' => [],
+            'canManage' => false,
+        ]], $this->json());
         $this->browser->request('GET', '/api/purchases/'.$this->wooPurchase);
         self::assertResponseStatusCodeSame(404);
+    }
+
+    public function testExternallyClosedOrderKeepsItsTicketHistoryWithoutEnteringTheReviewQueue(): void
+    {
+        $gateway = $this->createMock(OrderActionGateway::class);
+        $gateway->expects($this->never())->method('apply');
+        $orders = new OrderTickets(
+            new DbalOrderTickets($this->database),
+            $gateway,
+            self::getContainer()->get(PurchaseClosure::class),
+        );
+        $ticket = $orders->open($this->wooPurchase, OrderTicketAction::Cancel, 'Solicitação ainda em análise', self::OPERATOR);
+        $this->database->update('purchases', ['status' => 'cancelled'], ['id' => $this->wooPurchase]);
+
+        $this->seedUsers(false);
+        $this->post('/api/dashboard/login', ['username' => 'leitor', 'password' => self::READER_PASSWORD]);
+        self::assertResponseStatusCodeSame(204);
+        $this->post('/api/purchases/operations', ['status' => 'review']);
+        self::assertResponseIsSuccessful();
+        self::assertSame([], $this->json()['items']);
+        $this->post('/api/purchases/operations', ['status' => 'closed']);
+        self::assertResponseIsSuccessful();
+        $items = $this->json()['items'];
+        self::assertSame(['woo:51'], array_column($items, 'reference'));
+        self::assertSame('cancelled', $items[0]['status']);
+        self::assertNull($items[0]['ticketState']);
+
+        $this->browser->request('GET', '/api/dashboard/orders?reference=woo:51');
+        self::assertResponseIsSuccessful();
+        $listTicket = $this->json()['items'][0]['tickets'][0];
+        self::assertSame($ticket->id, $listTicket['id']);
+
+        $this->browser->request('GET', '/api/dashboard/orders/'.$this->wooPurchase.'?includeTickets=true');
+        self::assertResponseIsSuccessful();
+        self::assertSame([
+            'status' => 'cancelled',
+            'tickets' => [$listTicket],
+            'canManage' => false,
+        ], $this->json()['management']);
+
+        try {
+            $orders->decide($ticket->id, OrderTicketDecision::Approve, null, self::OPERATOR);
+            self::fail('Um pedido encerrado não aceita uma nova aprovação.');
+        } catch (OrderActionConflict) {
+            self::assertSame(OrderTicketStatus::Rejected, $orders->decide($ticket->id, OrderTicketDecision::Reject, 'Já encerrado na loja', self::OPERATOR)->status);
+        }
     }
 
     public function testTimeoutCanBeRetriedWithTheSameTicketAndNeverAppliesAnotherAction(): void
@@ -200,58 +326,81 @@ final class OrderTicketsTest extends WebTestCase
         $gateway = $this->createMock(OrderActionGateway::class);
         $calls = [];
         $gateway->expects($this->exactly(2))->method('apply')->willReturnCallback(
-            static function (int $order, int $ticket, string $type) use (&$calls): void {
-                $calls[] = [$order, $ticket, $type];
+            static function (int $order, int $ticket, OrderTicketAction $action) use (&$calls): void {
+                $calls[] = [$order, $ticket, $action];
                 if (count($calls) === 1) {
                     throw new OrderActionUnavailable();
                 }
             },
         );
-        $orders = new OrderTickets($this->database, $gateway);
-        $ticket = $orders->open($this->wooPurchase, 'refund', 'Teste de reembolso', self::OPERATOR);
-        self::assertSame($ticket, $orders->open($this->wooPurchase, 'refund', 'Pedido repetido', self::OPERATOR));
+        $ticketStore = new DbalOrderTickets($this->database);
+        $orders = new OrderTickets($ticketStore, $gateway, self::getContainer()->get(PurchaseClosure::class));
+        $ticket = $orders->open($this->wooPurchase, OrderTicketAction::Refund, 'Teste de reembolso', self::OPERATOR);
+        self::assertEquals($ticket, $orders->open($this->wooPurchase, OrderTicketAction::Refund, 'Pedido repetido', self::OPERATOR));
 
         try {
-            $orders->decide($ticket['id'], 'approve', null, self::OPERATOR);
+            $orders->decide($ticket->id, OrderTicketDecision::Approve, null, self::OPERATOR);
             self::fail('A indisponibilidade deve permitir retomada do ticket.');
         } catch (OrderActionUnavailable) {
-            self::assertTrue($orders->list(null)['items'][0]['tickets'][0]['approvalPending']);
+            self::assertTrue($ticketStore->getTicket($ticket->id)->approvalPending);
         }
 
         try {
-            $orders->decide($ticket['id'], 'reject', 'Outra decisão', self::OPERATOR);
+            $orders->decide($ticket->id, OrderTicketDecision::Reject, 'Outra decisão', self::OPERATOR);
             self::fail('Um resultado externo indefinido impede rejeitar o ticket.');
         } catch (OrderActionConflict) {
-            self::assertSame('open', $orders->list(null)['items'][0]['tickets'][0]['status']);
+            self::assertSame(OrderTicketStatus::Open, $ticketStore->getTicket($ticket->id)->status);
         }
 
-        $resolved = $orders->decide($ticket['id'], 'approve', 'Conferido', self::OPERATOR);
-        self::assertSame('approved', $resolved['status']);
-        self::assertSame('Conferido', $resolved['decisionNote']);
-        self::assertSame(self::OPERATOR, $resolved['resolvedBy']);
-        self::assertFalse($resolved['approvalPending']);
-        self::assertSame([[51, $ticket['id'], 'refund'], [51, $ticket['id'], 'refund']], $calls);
-        self::assertSame($resolved, $orders->decide($ticket['id'], 'approve', null, self::OPERATOR));
-        self::assertSame('cancelled', $orders->list(null)['items'][0]['status']);
+        $resolved = $orders->decide($ticket->id, OrderTicketDecision::Approve, 'Conferido', self::OPERATOR);
+        self::assertSame(OrderTicketStatus::Approved, $resolved->status);
+        self::assertSame('Conferido', $resolved->decisionNote);
+        self::assertSame(self::OPERATOR, $resolved->resolvedBy);
+        self::assertFalse($resolved->approvalPending);
+        self::assertSame([[51, $ticket->id, OrderTicketAction::Refund], [51, $ticket->id, OrderTicketAction::Refund]], $calls);
+        self::assertEquals($resolved, $orders->decide($ticket->id, OrderTicketDecision::Approve, null, self::OPERATOR));
+        self::assertSame('cancelled', $ticketStore->management($this->wooPurchase)['status']);
     }
 
     public function testDefinitiveRefusalLeavesTicketOpenForRejection(): void
     {
         $gateway = $this->createMock(OrderActionGateway::class);
         $gateway->expects($this->once())->method('apply')->willThrowException(new OrderActionConflict('O pedido está encerrado na loja.'));
-        $orders = new OrderTickets($this->database, $gateway);
-        $ticket = $orders->open($this->wooPurchase, 'cancel', 'Teste de cancelamento', self::OPERATOR);
+        $ticketStore = new DbalOrderTickets($this->database);
+        $orders = new OrderTickets($ticketStore, $gateway, self::getContainer()->get(PurchaseClosure::class));
+        $ticket = $orders->open($this->wooPurchase, OrderTicketAction::Cancel, 'Teste de cancelamento', self::OPERATOR);
 
         try {
-            $orders->decide($ticket['id'], 'approve', null, self::OPERATOR);
+            $orders->decide($ticket->id, OrderTicketDecision::Approve, null, self::OPERATOR);
             self::fail('A recusa definitiva deve ser informada.');
         } catch (OrderActionConflict) {
-            self::assertFalse($orders->list(null)['items'][0]['tickets'][0]['approvalPending']);
+            self::assertFalse($ticketStore->getTicket($ticket->id)->approvalPending);
         }
 
-        $resolved = $orders->decide($ticket['id'], 'reject', 'Pedido encerrado', self::OPERATOR);
-        self::assertSame('rejected', $resolved['status']);
-        self::assertSame('confirmed', $orders->list(null)['items'][0]['status']);
+        $resolved = $orders->decide($ticket->id, OrderTicketDecision::Reject, 'Pedido encerrado', self::OPERATOR);
+        self::assertSame(OrderTicketStatus::Rejected, $resolved->status);
+        self::assertSame('confirmed', $ticketStore->management($this->wooPurchase)['status']);
+    }
+
+    public function testPurchaseClosureRollsBackWithTheTicketTransaction(): void
+    {
+        $ticketStore = new DbalOrderTickets($this->database);
+        $purchases = self::getContainer()->get(PurchaseClosure::class);
+        $rollback = new \RuntimeException('Falha simulada antes de salvar a decisão.');
+
+        try {
+            $ticketStore->transactional(function () use ($ticketStore, $purchases, $rollback): never {
+                self::assertSame('confirmed', $ticketStore->lockPurchase($this->wooPurchase)['status']);
+                $purchases->closeExisting($this->wooPurchase);
+                self::assertSame('cancelled', $ticketStore->lockPurchase($this->wooPurchase)['status']);
+
+                throw $rollback;
+            });
+        } catch (\RuntimeException $error) {
+            self::assertSame($rollback, $error);
+        }
+
+        self::assertSame('confirmed', $ticketStore->management($this->wooPurchase)['status']);
     }
 
     private function seedUsers(bool $enableOrderManagement): void

@@ -20,11 +20,12 @@ final readonly class PurchaseFilters
         public int $page,
         public int $pageSize,
         public ?int $maxId = null,
+        public ?int $customerId = null,
     ) {
     }
 
     /** @param array<string, mixed> $payload */
-    public static function fromPayload(array $payload, string $timezone = self::DEFAULT_TIMEZONE): self
+    public static function fromPayload(array $payload, string $timezone = self::DEFAULT_TIMEZONE, ?int $pageSizeOverride = null): self
     {
         $tz = new \DateTimeZone($timezone);
         $dateFrom = isset($payload['dateFrom']) ? self::date($payload['dateFrom'], 'dateFrom', $tz) : null;
@@ -51,8 +52,9 @@ final readonly class PurchaseFilters
             $min,
             $max,
             InputRules::integer($payload['page'] ?? 1, 'page', 1, 1_000_000),
-            InputRules::integer($payload['pageSize'] ?? 20, 'pageSize', 1, 100),
+            $pageSizeOverride ?? InputRules::integer($payload['pageSize'] ?? 20, 'pageSize', 1, 100),
             $maxId,
+            isset($payload['customerId']) ? InputRules::integer($payload['customerId'], 'customerId', 1, PHP_INT_MAX) : null,
         );
     }
 
@@ -68,6 +70,9 @@ final readonly class PurchaseFilters
         }
         if ($this->customerName !== null) {
             $fields[] = 'customerName';
+        }
+        if ($this->customerId !== null) {
+            $fields[] = 'customerId';
         }
 
         return $fields;

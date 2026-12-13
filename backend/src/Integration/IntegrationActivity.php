@@ -8,10 +8,8 @@ use Doctrine\DBAL\Connection;
 use Doctrine\DBAL\Exception;
 use Psr\Log\LoggerInterface;
 
-final readonly class IntegrationActivity
+final readonly class IntegrationActivity implements IntegrationActivityReader, IntegrationActivityRecorder
 {
-    public const PROVIDER_WOOCOMMERCE = 'woocommerce';
-
     public function __construct(
         private Connection $connection,
         private LoggerInterface $logger,
@@ -28,14 +26,17 @@ final readonly class IntegrationActivity
         $this->record($provider, 'worker', $outcome, new \DateTimeImmutable());
     }
 
-    /** @return array<string, array{outcome: string, occurredAt: string}> */
-    public function latest(string $provider = self::PROVIDER_WOOCOMMERCE): array
+    public function latestWooCommerce(): ?array
     {
-        $rows = $this->connection->fetchAllAssociativeIndexed(<<<'SQL'
-            SELECT signal, outcome, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "occurredAt"
-            FROM integration_activity
-            WHERE provider = :provider
-            SQL, ['provider' => $provider]);
+        try {
+            $rows = $this->connection->fetchAllAssociativeIndexed(<<<'SQL'
+                SELECT signal, outcome, to_char(occurred_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS "occurredAt"
+                FROM integration_activity
+                WHERE provider = :provider
+                SQL, ['provider' => self::PROVIDER_WOOCOMMERCE]);
+        } catch (Exception) {
+            return null;
+        }
 
         $result = [];
         foreach ($rows as $signal => $row) {

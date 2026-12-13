@@ -7,6 +7,9 @@ namespace App\Tests;
 use App\Command\SeedUsersCommand;
 use App\Integration\IntegrationActivity;
 use App\Integration\QueuedPurchaseMessage;
+use App\Purchases\Application\PurchaseInput;
+use App\Purchases\Infrastructure\CpfLookup;
+use App\Purchases\Infrastructure\DbalPurchaseWriter;
 use App\Security\DashboardUser;
 use Doctrine\DBAL\Connection;
 use Psr\Log\NullLogger;
@@ -36,7 +39,7 @@ final class PurchaseApiTest extends WebTestCase
         $this->browser = self::createClient();
         $this->database = self::getContainer()->get(Connection::class);
         self::assertSame('arctron_test', $this->database->fetchOne('SELECT current_database()'));
-        $this->database->executeStatement('TRUNCATE order_tickets, purchase_items, purchases, customers, products, integration_activity, audit_logs, dashboard_users RESTART IDENTITY');
+        $this->database->executeStatement('TRUNCATE order_tickets, purchase_items, purchases, customers, products, integration_activity, audit_logs, dashboard_users, pending_purchase_cancellations RESTART IDENTITY');
         $application = new Application(self::$kernel);
         $tester = new CommandTester($application->find('app:seed-users'));
         self::assertSame(0, $tester->execute(['username' => $_SERVER['DASHBOARD_USER']]));
@@ -52,6 +55,7 @@ final class PurchaseApiTest extends WebTestCase
         self::assertResponseStatusCodeSame(401);
         self::assertSame(401, $this->dashboardPost('/api/purchases/search'));
         self::assertSame(401, $this->post('/api/purchases/summary', server: $this->origin() + $this->authorization()));
+        self::assertSame(403, $this->post('/api/dashboard/login', $this->credentials()));
         self::assertSame(403, $this->post('/api/dashboard/login', $this->credentials(), ['HTTP_ORIGIN' => 'https://example.test']));
         self::assertSame(403, $this->post('/api/purchases/search', [], ['HTTP_ORIGIN' => 'https://example.test']));
         self::assertSame(403, $this->post('/api/purchases/trend', ['period' => '30d'], ['HTTP_ORIGIN' => 'https://example.test']));
@@ -285,6 +289,137 @@ final class PurchaseApiTest extends WebTestCase
         self::assertNull($this->response()['productAverageCents']);
     }
 
+    public function testOperationsCanSelectTheExactCustomerFromTheRanking(): void
+    {
+        $customer = $this->payload('')['customer'];
+        $this->createPurchase('CLIENTE-ANTIGO', [
+            'customer' => ['name' => 'Nome anterior'] + $customer,
+            'purchasedAt' => '2026-12-09T12:00:00Z',
+        ]);
+        $this->createPurchase('CLIENTE-ATUAL');
+        $this->createPurchase('CLIENTE-HOMONIMO', ['customer' => ['cpf' => '111.444.777-35'] + $customer]);
+        $this->login();
+
+        self::assertSame(200, $this->dashboardPost('/api/purchases/breakdown', ['groupBy' => 'customer']));
+        [$customerGroup, $otherGroup] = $this->response()['items'];
+        self::assertSame($customerGroup['name'], $otherGroup['name']);
+        self::assertNotSame($customerGroup['id'], $otherGroup['id']);
+        self::assertSame(2, $customerGroup['purchaseCount']);
+
+        $route = '/api/purchases/operations';
+        self::assertSame(200, $this->dashboardPost($route, ['customerId' => $customerGroup['id']]));
+        $items = $this->response()['items'];
+        self::assertSame(['CLIENTE-ATUAL', 'CLIENTE-ANTIGO'], array_column($items, 'reference'));
+        self::assertSame($customerGroup['totalCents'], array_sum(array_column($items, 'totalCents')));
+        self::assertSame(200, $this->dashboardPost($route, ['customerName' => $customerGroup['name']]));
+        self::assertEqualsCanonicalizing(['CLIENTE-ATUAL', 'CLIENTE-HOMONIMO'], array_column($this->response()['items'], 'reference'));
+        self::assertSame(422, $this->dashboardPost($route, ['customerId' => 0]));
+    }
+
+    public function testCpfKeyRotationPreservesCustomerIdentity(): void
+    {
+        $oldKey = 'anterior-sintetica-de-busca-de-cpf-32-bytes';
+        $currentKey = 'atual-sintetica-de-busca-de-cpf-32-bytes';
+        $oldLookup = new CpfLookup($oldKey);
+        $currentLookup = new CpfLookup($currentKey, $oldKey);
+        $original = PurchaseInput::fromPayload($this->payload('CPF-ANTES'));
+        $updated = PurchaseInput::fromPayload($this->payload('CPF-DEPOIS'));
+
+        (new DbalPurchaseWriter($this->database, $oldLookup))->saveIfNew($original);
+        $id = $this->database->fetchOne('SELECT customer_id FROM purchases WHERE reference = ?', [$original->reference]);
+        (new DbalPurchaseWriter($this->database, $currentLookup))->saveIfNew($updated);
+
+        self::assertSame($id, $this->database->fetchOne('SELECT customer_id FROM purchases WHERE reference = ?', [$updated->reference]));
+        self::assertSame(1, (int) $this->database->fetchOne('SELECT COUNT(*) FROM customers'));
+        self::assertSame($currentLookup->hash($updated->customerCpf), $this->database->fetchOne('SELECT cpf_lookup FROM customers'));
+    }
+
+    public function testReportExportsOnlyConfirmedPurchasesForTheSelectedDates(): void
+    {
+        $route = '/api/purchases/report';
+        $dates = ['dateFrom' => '2026-12-10', 'dateTo' => '2026-12-10'];
+        $filters = ['report' => 'orders'] + $dates;
+        self::assertSame(401, $this->dashboardPost($route, $filters));
+
+        $this->createPurchase('REL-CONFIRMADO');
+        $this->createPurchase('REL-CANCELADO');
+        $this->createPurchase('REL-FORA-DO-PERIODO', ['purchasedAt' => '2026-12-10T03:59:59Z']);
+        $this->database->update('purchases', ['status' => 'cancelled'], ['reference' => 'REL-CANCELADO']);
+        $this->login();
+
+        self::assertSame(403, $this->post($route, $filters, ['HTTP_ORIGIN' => 'https://untrusted.example']));
+        self::assertSame(422, $this->dashboardPost($route, ['report' => 'unknown'] + $dates));
+        self::assertSame(422, $this->dashboardPost($route, ['report' => 'orders', 'dateFrom' => $dates['dateFrom']]));
+        self::assertSame(200, $this->dashboardPost($route, $filters));
+        $orders = $this->response();
+        self::assertSame('orders', $orders['report']);
+        self::assertSame(['REL-CONFIRMADO'], array_column($orders['items'], 'reference'));
+        self::assertTrue($this->browser->getResponse()->headers->hasCacheControlDirective('no-store'));
+
+        self::assertSame(200, $this->dashboardPost($route, ['report' => 'customer'] + $dates));
+        $customers = $this->response();
+        self::assertSame('customer', $customers['report']);
+        self::assertCount(1, $customers['items']);
+        self::assertSame(1, $customers['items'][0]['purchaseCount']);
+        self::assertSame(2200, $customers['items'][0]['totalCents']);
+    }
+
+    public function testOperationsListsPurchasesAndTicketStatesWithoutChangingAnalytics(): void
+    {
+        $route = '/api/purchases/operations';
+        self::assertSame(401, $this->dashboardPost($route));
+        self::assertSame(403, $this->post($route, server: ['HTTP_ORIGIN' => 'https://untrusted.example']));
+
+        $this->createPurchase('REST-OPS');
+        self::assertSame(202, $this->webhook($this->order()));
+        $this->consumePurchases();
+        self::assertSame(202, $this->webhook(['id' => 124] + $this->order()));
+        $this->consumePurchases();
+        self::assertSame(202, $this->webhook(['id' => 124, 'status' => 'refunded'] + $this->order()));
+        $this->consumePurchases();
+        $this->database->executeStatement(<<<'SQL'
+            INSERT INTO order_tickets (purchase_id, type, reason, created_by)
+            SELECT id, 'cancel', 'Solicitação privada', 'Cliente' FROM purchases WHERE reference = 'woo:123'
+            SQL);
+        $this->database->executeStatement(<<<'SQL'
+            INSERT INTO order_tickets (purchase_id, type, status, reason, created_by, resolved_at, resolved_by)
+            SELECT id, 'refund', 'approved', 'Reembolso aprovado', 'Operador', CURRENT_TIMESTAMP, 'Operador'
+            FROM purchases WHERE reference = 'woo:124'
+            SQL);
+
+        $this->login();
+        self::assertSame(200, $this->dashboardPost($route, ['customerCpf' => self::CPF]));
+        $page = $this->response();
+        $purchases = array_column($page['items'], null, 'reference');
+        self::assertSame(3, $page['pagination']['totalItems']);
+        self::assertSame('api', $purchases['REST-OPS']['origin']);
+        self::assertNull($purchases['REST-OPS']['ticketState']);
+        self::assertSame('woocommerce', $purchases['woo:123']['origin']);
+        self::assertSame('confirmed', $purchases['woo:123']['status']);
+        self::assertSame('pending_cancel', $purchases['woo:123']['ticketState']);
+        self::assertSame('cancelled', $purchases['woo:124']['status']);
+        self::assertSame('refunded', $purchases['woo:124']['ticketState']);
+        $content = (string) $this->browser->getResponse()->getContent();
+        self::assertStringNotContainsString(self::CPF, $content);
+        self::assertStringNotContainsString(self::EMAIL, $content);
+        self::assertStringNotContainsString('Solicitação privada', $content);
+        self::assertSame('purchase_operations', $this->database->fetchOne('SELECT action FROM audit_logs'));
+
+        foreach (['confirmed' => 'REST-OPS', 'review' => 'woo:123', 'closed' => 'woo:124'] as $status => $reference) {
+            self::assertSame(200, $this->dashboardPost($route, ['status' => $status]));
+            self::assertSame([$reference], array_column($this->response()['items'], 'reference'));
+        }
+        self::assertSame(200, $this->dashboardPost($route, ['pageSize' => 1, 'maxId' => $purchases['woo:123']['id']]));
+        $paged = $this->response();
+        self::assertSame(2, $paged['pagination']['totalItems']);
+        self::assertCount(1, $paged['items']);
+        self::assertSame($purchases['woo:123']['id'], $paged['snapshotMaxId']);
+        self::assertSame(422, $this->dashboardPost($route, ['status' => 'unknown']));
+
+        self::assertSame(200, $this->dashboardPost('/api/purchases/search'));
+        self::assertSame(['woo:123', 'REST-OPS'], array_column($this->response()['items'], 'reference'));
+    }
+
     public function testWebhookAuthenticatesProcessesIdempotentlyAndHandlesCancellation(): void
     {
         $order = $this->order();
@@ -355,6 +490,58 @@ final class PurchaseApiTest extends WebTestCase
         }
         self::assertSame('queued', $diagnostics['webhook']['lastDelivery']['outcome']);
         self::assertSame('cancelled', $diagnostics['worker']['lastProcessing']['outcome']);
+    }
+
+    public function testWebhookCancellationDeliveredBeforeRegistrationSurvivesRedelivery(): void
+    {
+        $order = $this->order();
+        $cancelled = ['status' => 'cancelled'] + $order;
+        self::assertSame(202, $this->webhook($cancelled));
+        $this->consumePurchases();
+        self::assertSame(0, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+
+        foreach ([$cancelled, $order, $order, $cancelled] as $delivery) {
+            self::assertSame(202, $this->webhook($delivery));
+            $this->consumePurchases();
+        }
+
+        self::assertSame(1, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchases'));
+        self::assertSame('cancelled', $this->database->fetchOne("SELECT status FROM purchases WHERE reference = 'woo:123'"));
+        self::assertSame(1, (int) $this->database->fetchOne('SELECT COUNT(*) FROM purchase_items'));
+
+        $this->login();
+        self::assertSame(200, $this->dashboardPost('/api/purchases/summary'));
+        self::assertSame(0, $this->response()['purchaseCount']);
+        self::assertSame(200, $this->dashboardPost('/api/purchases/operations', ['status' => 'closed']));
+        self::assertSame(['woo:123'], array_column($this->response()['items'], 'reference'));
+    }
+
+    public function testWorkerConsumesAnEnvelopeWrittenByTheLegacyWooCommercePublisher(): void
+    {
+        $payload = $this->payload('woo:773') + ['subtotals' => [2000, 500], 'notes' => null];
+        $key = hash_hkdf('sha256', $_SERVER['APP_SECRET'], SODIUM_CRYPTO_SECRETBOX_KEYBYTES, 'arctron-woocommerce-queue-v1');
+        $nonce = random_bytes(SODIUM_CRYPTO_SECRETBOX_NONCEBYTES);
+        $ciphertext = sodium_crypto_secretbox(json_encode($payload, JSON_THROW_ON_ERROR), $nonce, $key);
+
+        $serializer = self::getContainer()->get('messenger.transport.symfony_serializer');
+        $envelope = $serializer->decode([
+            'headers' => [
+                'type' => 'App\\Integration\\WooCommerce\\WooCommercePurchaseMessage',
+                'Content-Type' => 'application/json',
+            ],
+            'body' => json_encode([
+                'sealedPurchase' => base64_encode($nonce.$ciphertext),
+                'deliveryId' => str_repeat('a', 32),
+            ], JSON_THROW_ON_ERROR),
+        ]);
+        $transport = $this->purchaseTransport();
+        $transport->send($envelope);
+        $this->consumePurchases();
+
+        self::assertCount(1, $transport->getAcknowledged());
+        self::assertSame('created', $this->activityOutcome('worker'));
+        self::assertSame('woo:773', $this->database->fetchOne('SELECT reference FROM purchases'));
+        self::assertSame(2500, (int) $this->database->fetchOne('SELECT SUM(subtotal_cents) FROM purchase_items'));
     }
 
     public function testInvalidSealedPurchaseMovesToFailureTransportImmediately(): void

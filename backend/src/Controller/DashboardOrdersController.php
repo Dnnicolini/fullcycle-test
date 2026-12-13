@@ -7,11 +7,15 @@ namespace App\Controller;
 use App\Http\ApiRequest;
 use App\Orders\OrderActionConflict;
 use App\Orders\OrderActionUnavailable;
+use App\Orders\OrderTicketAction;
+use App\Orders\OrderTicketDecision;
 use App\Orders\OrderTicketNotFound;
+use App\Orders\OrderTicketQueries;
 use App\Orders\OrderTickets;
 use App\Purchases\Application\InputProblem;
 use App\Purchases\Application\InputRules;
-use App\Purchases\Application\PurchaseQueries;
+use App\Purchases\Application\WooCommerceReference;
+use App\Purchases\Application\WooOrderDetails;
 use Symfony\Component\HttpFoundation\JsonResponse;
 use Symfony\Component\HttpFoundation\Request;
 use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
@@ -27,7 +31,8 @@ final readonly class DashboardOrdersController
 
     public function __construct(
         private OrderTickets $orders,
-        private PurchaseQueries $purchases,
+        private OrderTicketQueries $orderQueries,
+        private WooOrderDetails $orderDetails,
         private TokenStorageInterface $tokens,
         private AuthorizationCheckerInterface $authorization,
     ) {
@@ -48,26 +53,43 @@ final readonly class DashboardOrdersController
         $reference = null;
         if (array_key_exists('reference', $query)) {
             $reference = $query['reference'];
-            if (!is_string($reference) || preg_match('/^woo:[1-9][0-9]{0,18}$/D', $reference) !== 1
-                || filter_var(substr($reference, 4), FILTER_VALIDATE_INT, ['options' => ['min_range' => 1]]) === false) {
+            if (!is_string($reference) || WooCommerceReference::orderId($reference) === null) {
                 throw InputProblem::field('reference', 'Informe uma referência WooCommerce válida, por exemplo woo:51.');
             }
         }
 
-        return new JsonResponse($this->orders->list($before, $reference) + [
+        return new JsonResponse($this->orderQueries->list($before, $reference) + [
             'canManage' => $this->authorization->isGranted('ROLE_DASHBOARD_ORDER_MANAGER'),
         ]);
     }
 
     #[Route('/orders/{id}', name: 'dashboard_order_detail', requirements: ['id' => '[1-9][0-9]*'], methods: ['GET'])]
-    public function detail(string $id): JsonResponse
+    public function detail(string $id, Request $request): JsonResponse
     {
-        $order = $this->purchases->findWooOrderById(self::id($id));
+        $includeTickets = match ($request->query->all()['includeTickets'] ?? 'false') {
+            'true' => true,
+            'false' => false,
+            default => throw InputProblem::field('includeTickets', 'Informe true ou false para incluir os tickets.'),
+        };
+        $order = $this->orderDetails->findWooOrderById(self::id($id));
         if ($order === null) {
             throw new NotFoundHttpException();
         }
 
-        return new JsonResponse($order);
+        if (!$includeTickets) {
+            return new JsonResponse($order);
+        }
+
+        $management = $this->orderQueries->management($order->id);
+        if ($management === null) {
+            throw new NotFoundHttpException();
+        }
+
+        return new JsonResponse($order->jsonSerialize() + [
+            'management' => $management + [
+                'canManage' => $this->authorization->isGranted('ROLE_DASHBOARD_ORDER_MANAGER'),
+            ],
+        ]);
     }
 
     #[Route('/orders/{id}/tickets', name: 'dashboard_order_ticket_open', requirements: ['id' => '[1-9][0-9]*'], methods: ['POST'])]
@@ -75,13 +97,14 @@ final readonly class DashboardOrdersController
     {
         $payload = ApiRequest::object($request);
         $type = $payload['type'] ?? null;
-        if ($type !== 'cancel' && $type !== 'refund') {
+        $action = is_string($type) ? OrderTicketAction::tryFrom($type) : null;
+        if ($action === null) {
             throw InputProblem::field('type', 'Escolha cancelamento ou reembolso.');
         }
         $reason = InputRules::text($payload['reason'] ?? null, 'reason', self::MAX_NOTE_LENGTH);
 
         try {
-            return new JsonResponse($this->orders->open(self::id($id), $type, $reason, $this->actor()), 201);
+            return new JsonResponse($this->orders->open(self::id($id), $action, $reason, $this->actor()), 201);
         } catch (OrderTicketNotFound) {
             throw new NotFoundHttpException();
         } catch (OrderActionConflict $error) {
@@ -93,12 +116,13 @@ final readonly class DashboardOrdersController
     public function decide(string $id, Request $request): JsonResponse
     {
         $payload = ApiRequest::object($request);
-        $decision = $payload['decision'] ?? null;
-        if ($decision !== 'approve' && $decision !== 'reject') {
+        $value = $payload['decision'] ?? null;
+        $decision = is_string($value) ? OrderTicketDecision::tryFrom($value) : null;
+        if ($decision === null) {
             throw InputProblem::field('decision', 'Escolha aprovar ou rejeitar.');
         }
         $note = null;
-        if ($decision === 'reject' || array_key_exists('note', $payload)) {
+        if ($decision === OrderTicketDecision::Reject || array_key_exists('note', $payload)) {
             $note = InputRules::text($payload['note'] ?? null, 'note', self::MAX_NOTE_LENGTH);
         }
 

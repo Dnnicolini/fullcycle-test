@@ -23,16 +23,16 @@ final readonly class WooOrderActionGateway implements OrderActionGateway
     ) {
     }
 
-    public function apply(int $orderId, int $ticketId, string $type): void
+    public function apply(int $orderId, int $ticketId, OrderTicketAction $action): void
     {
-        if ($orderId < 1 || $ticketId < 1 || !in_array($type, ['cancel', 'refund'], true)) {
+        if ($orderId < 1 || $ticketId < 1) {
             throw new OrderActionConflict('A ação do pedido é inválida.');
         }
         if ($this->url !== self::LOCAL_URL || strlen($this->webhookSecret) < 32) {
             throw new OrderActionUnavailable('A integração de pedidos com a loja local não está configurada.');
         }
 
-        $body = json_encode(['orderId' => $orderId, 'ticketId' => $ticketId, 'type' => $type], JSON_THROW_ON_ERROR);
+        $body = json_encode(['orderId' => $orderId, 'ticketId' => $ticketId, 'type' => $action->value], JSON_THROW_ON_ERROR);
         $timestamp = (string) time();
         $key = hash_hmac('sha256', self::KEY_PURPOSE, $this->webhookSecret, true);
         $signature = hash_hmac('sha256', $timestamp.'.'.$body, $key);
