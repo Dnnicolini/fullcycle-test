@@ -12,6 +12,10 @@ wp_cli() {
     php -d memory_limit=256M /usr/local/bin/wp --allow-root --url=http://127.0.0.1:8181 "$@"
 }
 
+version_is_older() {
+    php -r 'exit(version_compare($argv[1], $argv[2], "<") ? 0 : 1);' "$1" "$2"
+}
+
 if ! wp_cli core is-installed; then
     wp_cli core install \
         --title='Arctron Loja de Teste' \
@@ -23,13 +27,24 @@ if ! wp_cli core is-installed; then
     wp_cli rewrite structure '/%postname%/'
 fi
 
-if ! wp_cli plugin is-installed woocommerce; then
-    cp -R /usr/src/wordpress/wp-content/plugins/woocommerce /var/www/html/wp-content/plugins/woocommerce
+bundled_version=$(cat /opt/arctron/woocommerce-version)
+if installed_version=$(wp_cli --skip-plugins --skip-themes plugin get woocommerce --field=version 2>/dev/null); then
+    if version_is_older "$installed_version" "$bundled_version"; then
+        wp_cli --skip-plugins --skip-themes --context=frontend plugin install /opt/arctron/woocommerce.zip --force
+        chown -R www-data:www-data /var/www/html/wp-content/plugins/woocommerce
+    fi
+else
+    wp_cli --skip-plugins --skip-themes --context=frontend plugin install /opt/arctron/woocommerce.zip
     chown -R www-data:www-data /var/www/html/wp-content/plugins/woocommerce
 fi
 if ! wp_cli plugin is-active woocommerce; then
     # No contexto administrativo, o WooCommerce consulta atributos antes de criar as tabelas.
     wp_cli --context=frontend plugin activate woocommerce
+fi
+active_version=$(wp_cli --context=frontend eval 'echo WC_VERSION;')
+if version_is_older "$active_version" "$bundled_version"; then
+    printf 'WooCommerce %s está ativo, mas a imagem exige pelo menos %s.\n' "$active_version" "$bundled_version" >&2
+    exit 1
 fi
 
 if [ "$(wp_cli option get WPLANG --quiet 2>/dev/null || true)" != pt_BR ]; then

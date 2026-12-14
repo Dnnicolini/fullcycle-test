@@ -30,6 +30,8 @@ cd fullcycle-test
 
 Se o projeto já estiver clonado, execute apenas `./bin/setup` na raiz. O primeiro build pode levar alguns minutos. O script cria as configurações locais, sobe os serviços, aplica as migrações, cria as contas de demonstração e provisiona o catálogo, o cupom e o webhook da loja. Aguarde a mensagem `Loja local preparada` e a lista final de endereços.
 
+Para atualizar uma loja local instalada anteriormente, atualize o checkout do repositório e rode `./bin/setup` novamente. O setup instala o WooCommerce corrigido da imagem em lojas com uma versão anterior, preservando os pedidos e as contas existentes. [Aviso de segurança do WooCommerce](https://developer.woocommerce.com/2026/12/10/security-update-for-woocommerce-9-8-7-11-3-1/)
+
 | Comando | Quando usar |
 | --- | --- |
 | `./bin/setup` | Sobe a demonstração completa. O painel recebe compras quando você finaliza um pedido na loja ou executa um cenário. |

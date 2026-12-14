@@ -142,7 +142,9 @@ if [[ "$commerce" == true ]]; then
     shop_args=()
     if [[ "$reset_passwords" == true ]]; then shop_args=(--reset-admin-password); fi
     printf 'Preparando a loja de teste.\n'
-    ./bin/compose --profile commerce up --build --wait --wait-timeout 120 shop
+    ./bin/compose --profile commerce build shop
+    ./bin/compose --profile commerce stop --timeout 30 shop-worker
+    ./bin/compose --profile commerce up --no-build --wait --wait-timeout 120 shop
     ./bin/compose --profile commerce exec -T shop /opt/arctron/provision-shop "${shop_args[@]}"
     ./bin/compose --profile commerce up -d shop-worker
 fi
