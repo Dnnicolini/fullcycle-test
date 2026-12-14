@@ -180,6 +180,19 @@ jobs:
               WP_CLI::success("A loja confirmou o cancelamento pelo ticket.");
             '
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Validar checkout, acompanhamento e histórico no navegador
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npm test -- --config playwright.storefront.config.ts
+
       - name: Encerrar a stack descartável
         if: always()
         run: |
