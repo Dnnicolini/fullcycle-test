@@ -33,7 +33,10 @@ export function LoginForm() {
   }
 
   return (
-    <form className="login-form" onSubmit={handleSubmit} aria-busy={submitting}>
+    <form className="login-form" method="post" action="/api/dashboard/login" onSubmit={handleSubmit} aria-busy={submitting}>
+      <noscript>
+        <p className="form-error">Ative o JavaScript para entrar no painel.</p>
+      </noscript>
       <div className="form-field">
         <label htmlFor="username">Usuário</label>
         <input id="username" name="username" autoComplete="username" required />
