@@ -28,7 +28,8 @@ if ! wp_cli plugin is-installed woocommerce; then
     chown -R www-data:www-data /var/www/html/wp-content/plugins/woocommerce
 fi
 if ! wp_cli plugin is-active woocommerce; then
-    wp_cli plugin activate woocommerce
+    # No contexto administrativo, o WooCommerce consulta atributos antes de criar as tabelas.
+    wp_cli --context=frontend plugin activate woocommerce
 fi
 
 if [ "$(wp_cli option get WPLANG --quiet 2>/dev/null || true)" != pt_BR ]; then
