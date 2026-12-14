@@ -7,6 +7,7 @@ namespace Arctron\Store;
 defined('ABSPATH') || exit;
 
 require_once __DIR__.'/seo.php';
+require_once __DIR__.'/customer-orders.php';
 
 add_action('after_setup_theme', static function (): void {
     add_theme_support('title-tag');

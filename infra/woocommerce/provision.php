@@ -30,7 +30,6 @@ if (!get_option('arctron_demo_provisioned')) {
     update_option('woocommerce_currency', 'BRL');
     update_option('woocommerce_default_country', 'BR:RO');
     update_option('woocommerce_enable_guest_checkout', 'yes');
-    update_option('woocommerce_enable_signup_and_login_from_checkout', 'no');
     update_option('woocommerce_enable_coupons', 'yes');
     update_option('woocommerce_calc_taxes', 'no');
     update_option('woocommerce_allow_tracking', 'no');
@@ -41,6 +40,15 @@ if (!get_option('arctron_demo_provisioned')) {
         'enable_for_methods' => [],
         'enable_for_virtual' => 'yes',
     ]);
+}
+
+if (!get_option('arctron_customer_accounts_configured')) {
+    update_option('woocommerce_enable_myaccount_registration', 'yes');
+    update_option('woocommerce_enable_signup_and_login_from_checkout', 'yes');
+    update_option('woocommerce_enable_checkout_login_reminder', 'yes');
+    // O ambiente local não envia e-mails. O comprador escolhe a senha no cadastro.
+    update_option('woocommerce_registration_generate_password', 'no');
+    update_option('arctron_customer_accounts_configured', true, false);
 }
 
 if (!get_option('arctron_storefront_configured')) {

@@ -38,7 +38,7 @@ $miniCart = $commerce && !is_cart() && !is_checkout()
                 <button type="submit">Buscar</button>
             </form>
             <div class="store-header-actions">
-                <a href="<?php echo esc_url(wc_get_page_permalink('myaccount')); ?>">Minha conta</a>
+                <a href="<?php echo esc_url(wc_get_account_endpoint_url('orders')); ?>">Meus pedidos</a>
                 <?php if ($miniCart !== '') : ?>
                     <div class="store-mini-cart"><?php echo $miniCart; // HTML renderizado pelo WooCommerce. ?></div>
                 <?php else : ?>

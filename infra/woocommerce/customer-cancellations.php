@@ -267,7 +267,9 @@ final class CustomerCancellations
         <input type="hidden" name="<?php echo esc_attr(self::OPERATION); ?>" value="<?php echo esc_attr($operation); ?>">
         <input type="hidden" name="<?php echo esc_attr(self::NONCE); ?>" value="<?php echo esc_attr(wp_create_nonce(self::nonceAction($orderId))); ?>">
         <?php if ($isGuest) : ?>
-            <input type="hidden" name="_wpnonce" value="<?php echo esc_attr(wp_create_nonce('wc_verify_email')); ?>">
+            <?php $emailNonce = wp_create_nonce('wc_verify_email'); ?>
+            <input type="hidden" name="_wpnonce" value="<?php echo esc_attr($emailNonce); ?>">
+            <input type="hidden" name="check_submission" value="<?php echo esc_attr($emailNonce); ?>">
             <div class="arctron-cancellation-field">
                 <label for="<?php echo esc_attr($emailId); ?>">E-mail usado na compra</label>
                 <input id="<?php echo esc_attr($emailId); ?>" type="email" name="email" maxlength="254" autocomplete="email" required>

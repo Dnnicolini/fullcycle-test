@@ -398,6 +398,7 @@ button, input, select, textarea { font-family: inherit; }
 
 .woocommerce div.product form.cart .button.alt,
 .woocommerce .store-main form .button,
+.woocommerce-account .store-main form .button,
 .store-main .wc-block-components-button:not(.is-link).contained {
     background: var(--accent);
     color: #fff;
@@ -406,6 +407,7 @@ button, input, select, textarea { font-family: inherit; }
 
 .woocommerce div.product form.cart .button.alt:hover,
 .woocommerce .store-main form .button:hover,
+.woocommerce-account .store-main form .button:hover,
 .store-main .wc-block-components-button:not(.is-link).contained:hover {
     background: var(--accent-hover);
     color: #fff;
@@ -413,6 +415,26 @@ button, input, select, textarea { font-family: inherit; }
 
 .store-main .wc-block-components-text-input input,
 .woocommerce form .form-row input.input-text { border-color: #766b60; }
+
+.woocommerce-account .store-main form .button { min-height: 44px; }
+
+.store-main .arctron-order-tracking {
+    max-width: 640px;
+    margin-block: 24px;
+}
+
+.arctron-order-tracking h2, .arctron-order-tracking h3 {
+    margin: 0 0 8px;
+    letter-spacing: -.025em;
+}
+
+.arctron-order-tracking h2 { font-size: clamp(1.3rem, 4vw, 1.7rem); }
+.arctron-order-tracking h3 { font-size: 1.15rem; }
+.arctron-order-tracking p { margin: 0 0 8px; }
+.arctron-order-tracking strong { margin-inline-start: .4em; }
+.arctron-order-tracking a { overflow-wrap: anywhere; }
+.arctron-order-tracking ol { padding-inline-start: 1.3rem; }
+.arctron-order-tracking time { color: var(--muted); font-size: .9rem; }
 
 .store-main .arctron-cancellation {
     display: grid;
